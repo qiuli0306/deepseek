@@ -944,7 +944,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-28 14:32';
+var APP_VERSION='2026-11-29 20:29';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4636,13 +4636,14 @@ function buildMessagesCore(c, startAt){
 // ===== 自动上下文压缩 =====
 // 目的：对话太长时，把最早一段压成摘要，既省 token 又不会让 AI 忘事
 // 关键：消息不删，只是不再发送；用户翻历史一条不少
-var COMPACT_AT   = 350000;   // 超过这个 token 就压缩
+var COMPACT_AT   = 400000;   // 超过这个 token 就压缩
 var COMPACT_KEEP = 0.50;     // 保留后面 50% 的消息
 var COMPACT_MIN  = 24;       // 至少留这么多条不动
-var COMPACT_MAXLEN = 2200;   // 摘要最多这么多字
+var COMPACT_MAXLEN = 8000;   // 摘要最多这么多字
 
 // 判断是否该压（纯计算，不发请求）
 function needCompact(c){
+  if(S.autoCompact === false) return false;      // 用户关了自动压缩
   if(!c || !c.msgs || c.msgs.length < COMPACT_MIN * 2) return false;
   if(c._compacting) return false;
   var cc = c._compact;
@@ -4670,15 +4671,21 @@ async function runCompact(c){
     // 用完整上下文发（和正常请求一致，缓存命中率最高）
     var msgs = buildMessagesCore(c, 0);
     msgs.push({role:'user', content:
-      '（先别继续剧情。请把以上全部内容整理成一份前情提要，' + COMPACT_MAXLEN + '字以内，' +
-      '保留：人物与关系、重要设定、已经发生的关键事件、当前处境、还没解决的线索。' +
-      '用平实的叙述，不要评论、不要分析、不要分点，只输出提要正文。）'});
+      '（先别继续剧情。请把以上全部内容整理成一份前情提要，最多 ' + COMPACT_MAXLEN + ' 字。\n\n' +
+      '务必写得详细，宁可长一点也不要漏关键信息。需要保留：\n' +
+      '· 每个人物的姓名、外貌、性格、身份、相互关系\n' +
+      '· 世界观和规则设定\n' +
+      '· 按时间顺序发生过的重要事件和转折\n' +
+      '· 角色之间已经建立的承诺、秘密、冲突\n' +
+      '· 当前身处什么场景、正在发生什么\n' +
+      '· 还没解决的伏笔和悬念\n\n' +
+      '用平实的叙述段落来写，不要评论、不要分析、不要分点列表，只输出提要正文。）'});
 
     var body = {
       model: S.model || 'deepseek-flash',
       messages: msgs,
       temperature: 0.3,
-      max_tokens: 3000,
+      max_tokens: 16000,      // 8000 字摘要约需 12000 token
       stream: false
     };
     var res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/chat/completions', {
@@ -4713,6 +4720,26 @@ async function runCompact(c){
     return false;
   }finally{
     c._compacting = false;
+  }
+}
+
+// 手动触发压缩（数据管理里那个按钮）
+async function manualCompact(){
+  var c = cur();
+  if(!c || !c.msgs || c.msgs.length < 20){
+    toast('对话还太短，不需要压缩');
+    return;
+  }
+  if(c._compacting){ toast('正在压缩中，请稍等'); return; }
+  if(!S.apiKey){ toast('还没配置 API Key'); return; }
+
+  toast('正在整理前情提要…');
+  var ok = await runCompact(c);
+  if(ok){
+    toast('已完成，之后会带着前情提要聊天');
+    renderChat(); renderConvs();
+  } else {
+    toast('压缩失败，可以稍后再试');
   }
 }
 
@@ -5498,6 +5525,11 @@ document.addEventListener('click',async function(e){
   if(sw){
     var k=sw.dataset.toggle;
     if(k==='injectTime'){ S.injectTime = (S.injectTime===false) ? true : false; }
+    else if(k==='autoCompact'){
+      // 默认是开（undefined 也算开）
+      S.autoCompact = (S.autoCompact === false) ? true : false;
+      toast(S.autoCompact ? '已开启自动压缩' : '已关闭自动压缩');
+    }
     else if(k==='unlockOn'){
       S.unlockOn = !S.unlockOn;
       // 关闭时必须清掉残留的预设，否则已经聊起来的对话仍然生效
@@ -6406,6 +6438,13 @@ function subData(){
   '<button class="btn" id="mShrinkImgs">压缩历史图片（解决发送失败）</button>'+
   '<div class="hint" style="margin:6px 2px 0">把对话里过大的旧图片重新压缩。图片太多导致发不出去、或 token 消耗异常时可以点。</div>'+
   '<div style="height:8px"></div>'+
+  '<div class="row"><span class="k">自动压缩长对话'+
+    '<div style="font-size:12px;color:var(--fg3);margin-top:3px;line-height:1.6">'+
+    '对话太长时自动整理前情提要，既不丢记忆也不越聊越贵。默认开启。</div></span>'+
+    '<div class="sw '+(S.autoCompact!==false?'on':'')+'" data-toggle="autoCompact"><i></i></div></div>'+
+  '<button class="btn" id="mCompactNow">立即压缩本对话</button>'+
+  '<div class="hint" style="margin:6px 2px 0">把前面的剧情整理成前情提要，保留人物和关键事件。压缩后翻历史不受影响。</div>'+
+  '<div style="height:8px"></div>'+
   '<button class="btn" id="mStorageInfo">存储使用情况</button>'+
   '<div class="hint" style="margin:6px 2px 0">看看 App 分到多少空间、用掉多少、还能不能用。</div>'+
   '<div style="height:8px"></div>'+
@@ -6554,6 +6593,7 @@ document.addEventListener('click',async function(e){
   }
   if(e.target.id==='goLogin'){ openSub('account'); return; }
   if(e.target.id==='sbSync'){ toast('同步中…'); if(await sbSync()) toast('同步完成'); return; }
+  if(e.target.id==='mCompactNow'){ closeDrawer(); manualCompact(); return; }
   if(e.target.id==='mStorageInfo'){ closeDrawer(); showStorageInfo(); return; }
   if(e.target.id==='mConvInfo'){ closeDrawer(); showConvInfo(); return; }
   if(e.target.id==='bgPick'){ $('#bgImage').click(); }
