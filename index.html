@@ -944,7 +944,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-29 21:17';
+var APP_VERSION='2026-11-30 00:02';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5149,7 +5149,14 @@ async function send(text, retryIndex, skipPush){
     }
     var doWaifu = S.waifu && S.chatStyle==='bubble' && ai.content && ai.content.indexOf('```')<0;
     if(doWaifu){ ai.segs=splitSentences(ai.content); ai.shown=1; }
-    saveC(); renderConvs(); updateHeadTitle(); renderChat();
+    saveC(); renderConvs(); updateHeadTitle();
+    // 生成结束时会重绘一次消息。如果用户正在往上翻着读，
+    // 这里要还原原来的阅读位置，不要跳到底部
+    var _sc=$('#scroll');
+    var _keepTop=_sc?_sc.scrollTop:0;
+    var _wasBottom=_sc?((_sc.scrollHeight-_sc.scrollTop-_sc.clientHeight)<=4):true;
+    renderChat();
+    if(_sc && !_wasBottom){ _sc.scrollTop=_keepTop; autoScroll=false; }
     if(doWaifu) startWaifu(ai,c);
     if(S.autoplay && ai.content) speak(ai.content);
     if(S.autoTitle!==false && !c.titleGen && !c.titleManual){ setTimeout(function(){ autoTitle(c); }, 300); }
