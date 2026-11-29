@@ -944,7 +944,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-29 20:34';
+var APP_VERSION='2026-11-29 21:17';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -6702,13 +6702,23 @@ function convToText(c){
 function exportConvJson(){
   var c = cur();
   if(!c || !c.msgs || !c.msgs.length){ toast('当前对话是空的'); return; }
-  var payload = {
-    type: 'dsclone-single',
-    ver: 1,
-    exportedAt: new Date().toISOString(),
-    conv: c
-  };
-  var json = JSON.stringify(payload, null, 2);
+  // 精简：去掉空数组、空字符串这类占位的字段
+  var slim = { id: c.id, title: c.title, ts: c.ts, msgs: [] };
+  if(c.pinned) slim.pinned = true;
+  if(c._compact && c._compact.summary) slim._compact = c._compact;
+  (c.msgs || []).forEach(function(m){
+    var o = { role: m.role, content: m.content };
+    if(m.reasoning) o.reasoning = m.reasoning;
+    if(m.ts) o.ts = m.ts;
+    if(m.images && m.images.length) o.images = m.images;
+    if(m.files && m.files.length) o.files = m.files;
+    if(m.think) o.think = true;
+    if(m.thinkSec) o.thinkSec = m.thinkSec;
+    slim.msgs.push(o);
+  });
+  var payload = { type: 'dsclone-single', ver: 1, conv: slim };
+  // 不带缩进：体积小 30-40%，大对话才可能粘得下
+  var json = JSON.stringify(payload);
   var safeName = String(c.title || '对话').replace(/[\\/:*?"<>|]/g, '_').slice(0, 30);
   saveTextFile(json, safeName + '.json', 'application/json');
 }
@@ -6744,7 +6754,11 @@ function saveTextFile(text, filename, mime){
     }
   }catch(e){}
   copyText(text);
-  toast('已复制，可粘贴保存');
+  if(text.length > 60000){
+    toast('已复制。内容较长，建议粘贴到记事本后另存为文件');
+  } else {
+    toast('已复制，可粘贴保存');
+  }
 }
 
 function exportText(onlyCurrent){
