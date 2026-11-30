@@ -76,7 +76,18 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+
+      - name: 打印关键错误
+        if: failure()
+        run: |
+          echo "===== 关键错误 ====="
+          grep -A12 -m1 "What went wrong" /tmp/gradle.log || true
+          grep -B1 -A6 -m1 "Execution failed for task" /tmp/gradle.log || true
+          echo "===== 环境 ====="
+          java -version 2>&1 | head -3 || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
 
       - name: Verify APK signature
         run: |
