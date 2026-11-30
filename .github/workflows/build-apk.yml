@@ -1,4 +1,90 @@
-# 图标直接从 icon-512.png 生成：裁掉白边、鲸鱼撑满、水印保留。
+name: build-apk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'package.json'
+      - 'capacitor.config.json'
+      - 'www/**'
+      - 'index.html'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      # 把网页也打进包里当离线兜底：连不上主站时用这一份，数据照样能读
+      - name: Bundle page for offline fallback
+        run: |
+          set -e
+          cp index.html www/app.html
+          ls -lh www/
+
+      # 固定签名：从 Secrets 还原 debug.keystore，保证能和线上 APK 覆盖安装
+      - name: Restore fixed signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -e
+          if [ -z "$KEYSTORE_B64" ]; then echo "缺少 Secrets: DEBUG_KEYSTORE_B64"; exit 1; fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > /tmp/ks.txt 2>&1
+          FP=$(grep -o 'SHA256: [0-9A-F:]*' /tmp/ks.txt | head -1 | cut -d' ' -f2)
+          echo "keystore SHA256: $FP"
+          WANT="6F:E8:63:F6:C6:7A:46:17:27:79:74:5D:FA:37:24:8B:ED:27:65:31:93:11:55:5F:A9:BB:55:A2:50:8E:06:92"
+          if [ "$FP" != "$WANT" ]; then echo "签名密钥指纹不符，已中止"; exit 1; fi
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
+      # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
+      # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置显式写进工程。
+      - name: Wire debug signing config
+        run: |
+          set -e
+          KS="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.config/.android"
+          cp "$KS" "$HOME/.config/.android/debug.keystore"
+          chmod 600 "$HOME/.config/.android/debug.keystore"
+          cat >> android/app/build.gradle <<EOF
+
+          // ==== 固定签名（CI 注入）====
+          android.signingConfigs.debug.storeFile = file("$KS")
+          android.signingConfigs.debug.storePassword = "android"
+          android.signingConfigs.debug.keyAlias = "androiddebugkey"
+          android.signingConfigs.debug.keyPassword = "android"
+          android.buildTypes.debug.signingConfig = android.signingConfigs.debug
+
+          // ==== 版本号（必须高于线上 2.2 / versionCode 13，否则装不上）====
+          android.defaultConfig.versionCode = 30
+          android.defaultConfig.versionName = "3.0"
+          EOF
+          echo "签名配置已写入："
+          tail -8 android/app/build.gradle
+
+      # 图标直接从 icon-512.png 生成：裁掉白边、鲸鱼撑满、水印保留。
+      # 好处：以后换图只要改 icon-512.png，不用再单独传图标文件。
       # 关键：不要删 mipmap-anydpi-v26/*.xml，删了系统就退回整图缩放，图标会变小。
       - name: Generate app icons
         run: |
@@ -11,6 +97,7 @@
           src = Image.open('icon-512.png').convert('RGB')
           w, h = src.size
           px = src.load()
+          # 自动找内容边界（非纯白区域，水印也会被算进来）
           xs, ys = [], []
           for y in range(h):
               for x in range(w):
@@ -40,8 +127,8 @@
               out = os.path.join(res, 'mipmap-' + d)
               os.makedirs(out, exist_ok=True)
               scale = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}[d]
-              legacy = int(48 * scale)
-              fg = int(108 * scale)
+              legacy = int(48 * scale)     # 旧式图标 48dp
+              fg = int(108 * scale)        # 自适应前景 108dp
               make(legacy, 1.00).save(os.path.join(out, 'ic_launcher.png'))
               make(legacy, 0.98, True).save(os.path.join(out, 'ic_launcher_round.png'))
               make(fg, 0.95).save(os.path.join(out, 'ic_launcher_foreground.png'))
@@ -49,3 +136,50 @@
           PY
           echo "自适应图标保留："
           ls android/app/src/main/res/mipmap-anydpi-v26/
+
+      - name: Accept Android licenses
+        run: yes | sudo ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee /tmp/gradle.log
+
+      - name: 打印关键错误
+        if: failure()
+        run: |
+          echo "===== 关键错误 ====="
+          grep -A12 -m1 "What went wrong" /tmp/gradle.log || true
+          grep -B1 -A6 -m1 "Execution failed for task" /tmp/gradle.log || true
+          echo "===== 环境 ====="
+          java -version 2>&1 | head -3 || true
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
+      - name: Verify APK signature
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/apk.txt
+          grep -qi "6fe863f6c67a46172779745dfa37248bed2765319311555fa9bb55a2508e0692" /tmp/apk.txt
+          cp "$APK" deepseek.apk
+          ls -lh deepseek.apk
+          "$BT/aapt" dump badging deepseek.apk | head -1 || true
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-apk
+          path: deepseek.apk
+
+      # 直接发布成 Release 资源：链接点开就是 .apk，不用解压
+      - name: Publish APK to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: APK ${{ github.run_number }}
+          body: "自动构建产物，可直接安装"
+          files: deepseek.apk
+          make_latest: true
