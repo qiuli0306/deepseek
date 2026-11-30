@@ -8676,9 +8676,14 @@ function checkUpdate(manual){
       }catch(e){}
 
       if(needApkReinstall){
+        // 同一个版本只提醒一次，别每次打开都弹
+        var apkSeenKey = 'dsclone_apk_prompted';
+        var apkSeen = localStorage.getItem(apkSeenKey) || '';
+        if(apkSeen === String((j && j.apkVer) || '')){ return; }
         var tips = pending.slice(0);
         tips.unshift({ver:'需要安装新版本 '+((j&&j.apkVer)||''), notes:['本次更新包含界面/系统层面的改动，重新安装后才会生效。','覆盖安装不会丢失聊天记录和设置。']});
         showUpd(tips, true, '需要安装新版本');
+        try{ localStorage.setItem(apkSeenKey, String((j && j.apkVer) || '')); }catch(e){}
         return;
       }
 
