@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 18:25';
+var APP_VERSION='2026-11-30 18:28';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5540,22 +5540,18 @@ function startRec(){
     };
     rec.onerror=function(ev){
       listening=false;
-      $('#holdTalk').textContent='按住说话';
-      $('#holdTalk').classList.remove('rec');
-      $('#dlgTitle').textContent='语音输入暂不支持';
-      $('#dlgText').innerHTML='语音功能正在开发中，后续版本会支持，敬请期待。<br><br>现在可以先用键盘打字，一样方便。';
-      $('#dlgMask').classList.add('on');
-      setVoiceMode(false);
+      var code=String((ev && ev.error) || '');
+      var why = (code==='not-allowed' || code==='service-not-allowed')
+        ? '这台机器的系统语音识别没有可用（没有授权，或者系统里缺少识别服务）。'
+        : (code==='no-speech' ? '这次没听到声音，靠近一点再说一次。' : '系统语音识别没有接上（'+code+'）。');
+      micFail('语音输入用不了', why+'<br><br>可以先用键盘上的语音输入，长按麦克风键说话，一样能转成文字。');
     };
     rec.onend=function(){
       listening=false;
-      var v=$('#input').value.trim();
-      if(v){ setVoiceMode(false); }
-      else {
-        $('#holdTalk').textContent='按住说话';
-        $('#holdTalk').classList.remove('rec');
-        $('#input').style.display='none';
-      }
+      // 以前这里在「没识别到内容」时直接把输入框 display 设成 none，
+      // 而 onerror 已经先一步退出语音模式了 → 结果输入框和按住说话都没了。
+      // 现在统一走 setVoiceMode(false)，输入框一定回来。
+      try{ setVoiceMode(false); }catch(e){}
     };
   }
   try{ rec.start(); listening=true; $('#holdTalk').textContent='正在聆听…'; $('#holdTalk').classList.add('rec'); }
@@ -5805,7 +5801,12 @@ async function finishMicRec(){
     if(!recHolding) return;
     recHolding = false;
     if(hasSR()){ stopRec(); hideOverlay(); return; }
-    if(recCancel){ abortMicRec(); hideOverlay(); toast('已取消'); return; }
+    if(recCancel){
+      abortMicRec(); hideOverlay();
+      try{ setVoiceMode(false); }catch(e){}
+      toast('已取消');
+      return;
+    }
     hideOverlay();
     stopMicRec();
   }
