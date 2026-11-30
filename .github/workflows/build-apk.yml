@@ -1,0 +1,95 @@
+name: build-apk
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'package.json'
+      - 'capacitor.config.json'
+      - 'www/**'
+      - 'index.html'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      # 把网页也打进包里当离线兜底：连不上主站时用这一份，数据照样能读
+      - name: Bundle page for offline fallback
+        run: |
+          set -e
+          cp index.html www/app.html
+          ls -lh www/
+
+      # 固定签名：从 Secrets 还原 debug.keystore，保证能和线上 APK 覆盖安装
+      - name: Restore fixed signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          set -e
+          if [ -z "$KEYSTORE_B64" ]; then echo "缺少 Secrets: DEBUG_KEYSTORE_B64"; exit 1; fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey > /tmp/ks.txt 2>&1
+          FP=$(grep -o 'SHA256: [0-9A-F:]*' /tmp/ks.txt | head -1 | cut -d' ' -f2)
+          echo "keystore SHA256: $FP"
+          WANT="6F:E8:63:F6:C6:7A:46:17:27:79:74:5D:FA:37:24:8B:ED:27:65:31:93:11:55:5F:A9:BB:55:A2:50:8E:06:92"
+          if [ "$FP" != "$WANT" ]; then echo "签名密钥指纹不符，已中止"; exit 1; fi
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Copy app icons
+        run: |
+          set -e
+          RES=android/app/src/main/res
+          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do mkdir -p $RES/$d; done
+          if [ -f icon-512.png ]; then
+            cp icon-512.png $RES/mipmap-xxxhdpi/ic_launcher.png
+            cp icon-512.png $RES/mipmap-xxhdpi/ic_launcher.png
+            cp icon-192.png $RES/mipmap-xhdpi/ic_launcher.png
+            cp icon-192.png $RES/mipmap-hdpi/ic_launcher.png
+            cp icon-192.png $RES/mipmap-mdpi/ic_launcher.png
+            rm -f $RES/mipmap-anydpi-v26/ic_launcher.xml || true
+          fi
+
+      - name: Accept Android licenses
+        run: yes | sudo ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
+
+      - name: Build debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK signature
+        run: |
+          set -e
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/apk.txt
+          grep -qi "6fe863f6c67a46172779745dfa37248bed2765319311555fa9bb55a2508e0692" /tmp/apk.txt
+          cp "$APK" build-deepseek.apk
+          ls -lh build-deepseek.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: deepseek-apk
+          path: build-deepseek.apk
