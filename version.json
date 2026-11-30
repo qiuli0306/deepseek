@@ -1,8 +1,15 @@
 {
-  "ver": "2026-11-30 21:10",
-  "apk": "deepseek.apk",
+  "ver": "2026-11-30 21:18",
+  "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0",
   "log": [
+    {
+      "ver": "2026-11-30 21:18",
+      "notes": [
+        "安装包改成直接下载的链接，点开就是 apk 本体，不用再解压",
+        "应用里「下载安装包」也指向同一个地址，永远是最新那一版"
+      ]
+    },
     {
       "ver": "2026-11-30 21:10",
       "notes": [

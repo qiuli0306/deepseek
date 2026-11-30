@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 21:10';
+var APP_VERSION='2026-11-30 21:18';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -8508,7 +8508,9 @@ if(location.search.indexOf('diag=1') >= 0){
 })();
 
 /* ================= 版本检查 ================= */
-var APK_URL = 'https://qiuli0306.github.io/deepseek/deepseek.apk';
+// 安装包地址：优先用 Release 里的直链（点开就是 apk，自动指向最新一版）
+var APK_URL = 'https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk';
+var APK_URL_FALLBACK = 'https://qiuli0306.github.io/deepseek/deepseek.apk';
 // 多线路：主站 + 镜像。
 // 注意：镜像只用来「取内容」，页面始终在 github.io 这个域名下运行。
 // 因为换域名等于换存储空间，本地对话会读不到 —— 这是最容易踩的坑。
@@ -8719,10 +8721,13 @@ $('#updWeb').addEventListener('click', async function(){
 $('#updGo').addEventListener('click', function(){
   localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
   $('#updMask').classList.remove('on');
-  // 安装包也走当前可用线路：主站连不上时自动用镜像下载
-  var base = liveBase || SITE_BASE;
-  if(!/\/$/.test(base)) base += '/';
-  var url = base + 'deepseek.apk';
+  // 优先 Release 直链；主站线路能用时再用站点内的那份兜底
+  var url = APK_URL;
+  if(liveBase && liveBase !== SITE_BASE){
+    var base = liveBase;
+    if(!/\/$/.test(base)) base += '/';
+    url = base + 'deepseek.apk';
+  }
   try{ window.open(url, '_blank'); }catch(e){ location.href = url; }
 });
 $('#updLater').addEventListener('click', function(){
