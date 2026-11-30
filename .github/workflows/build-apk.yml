@@ -9,6 +9,7 @@ on:
       - 'capacitor.config.json'
       - 'www/**'
       - 'index.html'
+      - 'ic_launcher*.png'
       - '.github/workflows/build-apk.yml'
 
 jobs:
@@ -57,8 +58,7 @@ jobs:
 
       # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
       # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
-      # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置显式写进工程。
-      # 版本号必须高于线上（2.2 / versionCode 13），否则安卓会拒绝覆盖安装。
+      # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置和版本号显式写进工程。
       - name: Wire debug signing config
         run: |
           set -e
@@ -82,19 +82,21 @@ jobs:
           echo "签名与版本号已写入："
           tail -12 android/app/build.gradle
 
+      # 用专门做好的图标资源：鲸鱼撑满，右下水印保留。
+      # 关键：不要删 mipmap-anydpi-v26/ic_launcher.xml，
+      # 删了系统就退回「整图缩放」，白边一起缩，图标看着就变小了。
       - name: Copy app icons
         run: |
           set -e
           RES=android/app/src/main/res
-          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do mkdir -p $RES/$d; done
-          if [ -f icon-512.png ]; then
-            cp icon-512.png $RES/mipmap-xxxhdpi/ic_launcher.png
-            cp icon-512.png $RES/mipmap-xxhdpi/ic_launcher.png
-            cp icon-192.png $RES/mipmap-xhdpi/ic_launcher.png
-            cp icon-192.png $RES/mipmap-hdpi/ic_launcher.png
-            cp icon-192.png $RES/mipmap-mdpi/ic_launcher.png
-            rm -f $RES/mipmap-anydpi-v26/ic_launcher.xml || true
-          fi
+          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p $RES/$d
+            cp ic_launcher.png $RES/$d/ic_launcher.png
+            cp ic_launcher_round.png $RES/$d/ic_launcher_round.png
+            cp ic_launcher_foreground.png $RES/$d/ic_launcher_foreground.png
+          done
+          echo "自适应图标保留："
+          ls $RES/mipmap-anydpi-v26/
 
       - name: Accept Android licenses
         run: yes | sudo ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
