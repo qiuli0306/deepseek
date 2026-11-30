@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 20:59';
+var APP_VERSION='2026-11-30 21:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -8798,9 +8798,15 @@ function anyLayerOpen(){
     var C=window.Capacitor;
     var AppP=C && C.Plugins && C.Plugins.App;
     if(!AppP || !AppP.addListener) return;
+    var _backArmed = 0;
     AppP.addListener('backButton', function(){
+      // 有页面/弹层：先退这一层
       if(anyLayerOpen()){ try{ history.back(); }catch(e){} return; }
-      try{ AppP.exitApp(); }catch(e){}
+      // 已经在最外层：两秒内再按一次才真的退出，避免侧滑一下就把 App 关掉
+      var now = Date.now();
+      if(now - _backArmed < 2000){ try{ AppP.exitApp(); }catch(e){} return; }
+      _backArmed = now;
+      try{ toast('再按一次返回键退出'); }catch(e){}
     });
     // 顺带取一下安装包版本号（原来靠旧包的 DSApp 桥，新包没有）
     if(AppP.getInfo){
