@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 21:18';
+var APP_VERSION='2026-11-30 21:42';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5214,7 +5214,17 @@ function buildMessagesCore(c, startAt){
           }
           var parts=[];
           if(text) parts.push({type:'text',text:text});
-          keepImgs.forEach(function(src){ parts.push({type:'image_url',image_url:{url:src}}); });
+          var _badImg = 0;
+          keepImgs.forEach(function(src){
+            // 只发真正的图片数据；空串、ref: 占位、外链都会让接口报
+            // Unsupported image_url format，这里直接挡掉
+            if(typeof src === 'string' && src.indexOf('data:image') === 0){
+              parts.push({type:'image_url',image_url:{url:src}});
+            } else {
+              _badImg++;
+            }
+          });
+          if(_badImg > 0) parts.push({type:'text', text:'[有 ' + _badImg + ' 张图片没能一起发出去]'});
           _fileParts.forEach(function(pp){ parts.push(pp); });
           arr.push({role:'user',content:parts});
         }
@@ -8852,8 +8862,12 @@ applyLang();
       for(var _i=0;_i<keys.length;_i++){
         var _k = keys[_i];
         if(String(_k)==='convs') continue;
+        if(String(_k).indexOf('#') >= 0) continue;        // 分片键，交给 readConvRecord 拼
         try{
-          var _v = await idbGet(_k);
+          // 一定要走 readConvRecord：它会拼分片，并把 ref:xxx 还原成真正的图片数据。
+          // 之前这里直接 idbGet，读出来的是「ref:xxx」这种占位串，
+          // 发给服务端就成了 Unsupported image_url format
+          var _v = await readConvRecord(_k);
           if(_v && _v.id && _v.msgs) recovered.push(_v);
           else if(Array.isArray(_v) && _v.length && _v[0] && _v[0].msgs) recovered = recovered.concat(_v);
         }catch(e){}
