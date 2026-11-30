@@ -706,6 +706,8 @@ body[data-theme="dark"] .boot-bar{background:#2a2c31}
       <h3 id="updTitle" style="text-align:center;margin-bottom:14px">更新内容</h3>
       <div id="updBody" style="max-height:46vh;overflow-y:auto;font-size:14px;line-height:1.75;color:var(--fg2)"></div>
       <div style="height:16px"></div>
+      <button class="btn primary" id="updWeb" style="display:none">更新到最新网页</button>
+      <div id="updWebGap" style="height:0"></div>
       <button class="btn primary" id="updGo" style="display:none">下载安装包</button>
       <div id="updGoGap" style="height:0"></div>
       <button class="btn" id="updLater">知道了</button>
@@ -944,7 +946,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 16:20';
+var APP_VERSION='2026-11-30 18:18';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1862,18 +1864,24 @@ function usageLine(u, model){
   var out  = u.completion_tokens || 0;
   var cost = calcCost(u, model);
 
-  // 只要接口给了缓存字段就显示（哪怕是 0%），字段不存在才不显示
+  // 只要接口给了缓存字段就显示（哪怕是 0%）。
+  // 第三方中转大多不返回这两个字段，这时如实写「接口未提供」，别让人以为功能坏了
   var cacheTxt = '';
   var hasCacheField = (u.prompt_cache_hit_tokens != null);
   if(hasCacheField){
     var rate = pin > 0 ? Math.round(hit / pin * 100) : 0;
     cacheTxt = '（命中 ' + rate + '%）';
+  } else {
+    cacheTxt = '（接口未提供缓存信息）';
   }
   var money = cost >= 0.01
     ? '¥' + cost.toFixed(3)
     : '¥' + cost.toFixed(5);
-  // 有未命中时把数字也写出来，方便和官方后台核对
-  var missTxt = (miss > 0) ? '，未命中 ' + fmtNum(miss) : '';
+  // 拿不到缓存数据时，费用只能按官方单价估，中转的实际计价往往不一样
+  if(!hasCacheField) money += '（按官方价估）';
+  // 有未命中时把数字也写出来，方便和官方后台核对。
+  // 接口没给缓存字段时，未命中就是输入本身，写出来只会误导，干脆不写
+  var missTxt = (hasCacheField && miss > 0) ? '，未命中 ' + fmtNum(miss) : '';
   var anchorTxt = '';
   // 只看这条消息自己记录的位置，不用全局变量（否则换对话后会串）
   if(u && u._trim > 0){
@@ -4182,6 +4190,36 @@ function askCrop(dataUrl){
   });
 }
 
+/* ---------- 官方 Files 接口：把原文件交给服务端读 ----------
+   好处：PDF 版面、扫描件、Word 表格都能认，比本地抠文本准，而且只按识别结果算 token。
+   用法：purpose 必须写在 file 前面（顺序错了服务端会报错）。 */
+function pickFilePurpose(file){
+  var n = String((file && file.name) || '').toLowerCase();
+  var t = String((file && file.type) || '');
+  if(/\.pdf$/.test(n)) return 'rich_layout_recognition';
+  if(/\.(docx?|xlsx?|pptx?|rtf|odt|ods|odp)$/.test(n)) return 'rich_layout_recognition';
+  if(/officedocument|msword|ms-excel|presentation/i.test(t)) return 'rich_layout_recognition';
+  return 'user_data';
+}
+async function uploadFileToApi(file){
+  if(!S.apiKey || !file) return '';
+  var base = cleanAscii(S.baseUrl || '').replace(/\/+$/,'') || 'https://api.deepseek.com';
+  var url = /\/v1$/.test(base) ? base + '/files' : base + '/v1/files';
+  try{
+    var fd = new FormData();
+    fd.append('purpose', pickFilePurpose(file));   // 必须在 file 之前
+    fd.append('file', file, file.name || 'file');
+    var r = await apiFetch(url, {
+      method:'POST',
+      headers:{'Authorization':'Bearer '+S.apiKey},
+      body: fd
+    });
+    if(!r.ok) return '';
+    var j = null; try{ j = await r.json(); }catch(e){}
+    return (j && j.id) ? String(j.id) : '';
+  }catch(e){ return ''; }
+}
+
 async function handleFiles(files, camOnly){
   for(var i=0;i<files.length;i++){
     var f=files[i];
@@ -4194,7 +4232,10 @@ async function handleFiles(files, camOnly){
     } else {
       var r=await readDoc(f);
       if(r.error){ toast(f.name+'：'+r.error); continue; }
-      pending.push({kind:'doc',name:f.name,size:f.size,text:r.text});
+      var _it={kind:'doc',name:f.name,size:f.size,text:r.text};
+      // 顺便把原文件传到服务端，拿到 id 后模型就能读到原版面
+      try{ var _fid=await uploadFileToApi(f); if(_fid) _it.fileId=_fid; }catch(e){}
+      pending.push(_it);
     }
   }
   renderAttach();
@@ -4746,8 +4787,17 @@ function buildMessagesCore(c, startAt){
     if(!m.content && !(m.images&&m.images.length) && !(m.files&&m.files.length)) return;
     if(m.role==='user'){
       var text=m.content||'';
+      var _fileParts=[];
       if(m.files&&m.files.length){
-        text += m.files.map(function(f){ return '\n\n[文件：'+f.name+']\n'+(f.text||''); }).join('');
+        m.files.forEach(function(f){
+          // 有 file_id 就让服务端直接读原文件（版面/扫描件都行）；
+          // 没有、或接口不认（过期、服务商不支持）就退回本地文本
+          if(f.fileId && !window.__fileIdOff){
+            _fileParts.push({type:'file', file_id:f.fileId});
+          } else {
+            text += '\n\n[文件：'+f.name+']\n'+(f.text||'');
+          }
+        });
       }
       if(m.images&&m.images.length){
         var keepImgs = [], dropCount = 0;
@@ -4759,7 +4809,11 @@ function buildMessagesCore(c, startAt){
         });
         if(!keepImgs.length){
           text += (text ? '\n' : '') + '[图片 ×' + m.images.length + ']';
-          arr.push({role:'user', content:text});
+          if(_fileParts.length){
+            arr.push({role:'user', content:[{type:'text',text:text}].concat(_fileParts)});
+          } else {
+            arr.push({role:'user', content:text});
+          }
         } else {
           if(dropCount > 0){
             text += (text ? '\n' : '') + '[另有 ' + dropCount + ' 张图片]';
@@ -4767,8 +4821,14 @@ function buildMessagesCore(c, startAt){
           var parts=[];
           if(text) parts.push({type:'text',text:text});
           keepImgs.forEach(function(src){ parts.push({type:'image_url',image_url:{url:src}}); });
+          _fileParts.forEach(function(pp){ parts.push(pp); });
           arr.push({role:'user',content:parts});
         }
+      } else if(_fileParts.length){
+        var parts2=[];
+        if(text) parts2.push({type:'text',text:text});
+        _fileParts.forEach(function(pp){ parts2.push(pp); });
+        arr.push({role:'user',content:parts2});
       } else {
         arr.push({role:'user',content:text});
       }
@@ -5133,7 +5193,7 @@ async function send(text, retryIndex, skipPush){
     c.msgs.push({
       role:'user', content:text,
       images:pending.filter(function(a){ return a.kind==='img'; }).map(function(a){ return a.data; }),
-      files:pending.filter(function(a){ return a.kind==='doc'; }).map(function(a){ return {name:a.name,size:a.size,text:a.text}; }),
+      files:pending.filter(function(a){ return a.kind==='doc'; }).map(function(a){ return {name:a.name,size:a.size,text:a.text,fileId:a.fileId||''}; }),
       ts:Date.now()
     });
     pending=[]; renderAttach();
@@ -5176,8 +5236,14 @@ async function send(text, retryIndex, skipPush){
       var _explicit = /(搜一下|搜搜|搜索一下|查一下|查查|查询一下|帮我搜|帮我查|联网查)/.test(_srcText);
       var _q = '';
 
+      // 角色扮演/写故事时：不逐条发「要不要搜」的判定请求。
+      // 这条判定每发一次就是一次完整计费，而角色扮演基本都不需要联网。
+      // 用户明确说了「搜一下」的，走下面的显式分支，照常搜。
+      var _rpNow = convIsRoleplay(c);
       if(_explicit){
         _q = extractSearchQuery(_srcText).slice(0, 120);
+      } else if(_rpNow){
+        _q = '';
       } else {
         var _dec = await decideSearchQuery(_srcText, c);
         if(_dec === null){
@@ -5280,12 +5346,26 @@ async function send(text, retryIndex, skipPush){
       }
     });
   }
-  try{
-    var res=await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+  async function postChat(){
+    return apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
       body:JSON.stringify(body), signal:ac.signal
     });
+  }
+  try{
+    var res=await postChat();
+    // 附件 id 被拒（过期 / 服务商不支持 Files 接口）→ 换成本地文本重发一次，
+    // 保证这次对话不会因为附件读不到而整条失败
+    if(!res.ok && !window.__fileIdOff){
+      var _peek=''; try{ _peek=await res.clone().text(); }catch(e){}
+      if(/file_id|file_data|file not found|invalid file|unsupported file/i.test(_peek||'')){
+        window.__fileIdOff = true;
+        _msgs = buildMessages(c);
+        body.messages = _msgs;
+        res = await postChat();
+      }
+    }
     if(!res.ok){
       var d='';
       try{ var j=await res.json(); d=(j.error&&j.error.message)||JSON.stringify(j); }
@@ -5368,7 +5448,10 @@ async function send(text, retryIndex, skipPush){
     if(_sc && !_wasBottom){ _sc.scrollTop=_keepTop; autoScroll=false; }
     if(doWaifu) startWaifu(ai,c);
     if(S.autoplay && ai.content) speak(ai.content);
-    if(S.autoTitle!==false && !c.titleGen && !c.titleManual){ setTimeout(function(){ autoTitle(c); }, 300); }
+    // 只有用户真的聊起来了（≥2 条）才生成标题，问一句就走的不花这次请求
+    var _userCount = 0;
+    for(var _ui2 = 0; _ui2 < c.msgs.length; _ui2++){ if(c.msgs[_ui2].role === 'user') _userCount++; }
+    if(S.autoTitle!==false && !c.titleGen && !c.titleManual && _userCount >= 2){ setTimeout(function(){ autoTitle(c); }, 300); }
     if(isLogged()){ sbPushAll().catch(function(){}); }
   }
 }
@@ -5397,9 +5480,10 @@ var voiceMode=false, rec=null, listening=false;
 function setVoiceMode(on){
   if(on){
     var _SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-    if(!_SR){
-      $('#dlgTitle').textContent='语音输入暂不支持';
-      $('#dlgText').innerHTML='语音功能正在开发中，后续版本会支持，敬请期待。<br><br>现在可以先用键盘打字，一样方便。';
+    // 浏览器自带识别用不了时，还可以走「录音 + 语音转写接口」这条路
+    if(!_SR && !canRecord()){
+      $('#dlgTitle').textContent='语音输入暂时用不了';
+      $('#dlgText').innerHTML='这个浏览器既不支持网页识别，也打不开麦克风。<br><br>可以先用键盘上的语音输入，长按麦克风键说话即可。';
       $('#dlgMask').classList.add('on');
       voiceMode=false;
       $('#input').style.display='';
@@ -5466,12 +5550,143 @@ function startRec(){
   catch(e){}
 }
 function stopRec(){ if(listening && rec){ try{ rec.stop(); }catch(e){} } }
+/* ---------- 按住录音 → 语音转文字 ----------
+   走的是设置里同一个 API 地址和 Key（OpenAI 兼容的 /v1/audio/transcriptions）。
+   好处：不用再让用户填一套东西；坏处：服务商不支持这个接口时就用不了。 */
+var micStream=null, micRec=null, micChunks=[], micBusy=false, micWantStop=false;
+
+function canRecord(){
+  return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+}
+function micTip(title, html){
+  $('#dlgTitle').textContent = title;
+  $('#dlgText').innerHTML = html;
+  $('#dlgMask').classList.add('on');
+}
+function asrUrl(){
+  var base = cleanAscii(S.baseUrl || '').replace(/\/+$/,'') || 'https://api.deepseek.com';
+  return /\/v1$/.test(base) ? base + '/audio/transcriptions' : base + '/v1/audio/transcriptions';
+}
+function blobExt(mime){
+  if(/mp4|m4a|aac/i.test(mime)) return 'm4a';
+  if(/ogg/i.test(mime)) return 'ogg';
+  if(/wav/i.test(mime)) return 'wav';
+  return 'webm';
+}
+function pickRecMime(){
+  var list = ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg'];
+  for(var i=0;i<list.length;i++){
+    try{ if(window.MediaRecorder && MediaRecorder.isTypeSupported(list[i])) return list[i]; }catch(e){}
+  }
+  return '';
+}
+
+async function startMicRec(){
+  if(micBusy) return;
+  micWantStop = false;
+  if(!S.apiKey){ micTip('还没填 API Key','语音转文字和聊天用的是同一个接口，先在设置里把 API Key 填上，就能按住说话了。'); return; }
+  if(!canRecord()){ micTip('这个浏览器打不开麦克风','可以用键盘上的语音输入，长按麦克风键说话即可。'); return; }
+  try{
+    micStream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
+  }catch(err){
+    var n = String((err && err.name) || '');
+    if(n === 'NotAllowedError' || n === 'SecurityError'){
+      micTip('还没有麦克风权限','到系统设置里给这个应用打开「麦克风」，再回来按住说话就行。');
+    } else if(n === 'NotFoundError' || n === 'OverconstrainedError'){
+      micTip('没找到麦克风','换个设备，或者用键盘的语音输入。');
+    } else {
+      micTip('麦克风打不开','系统拦了一下（'+(n||'未知原因')+'）。换个时间再试，或者先用键盘说话。');
+    }
+    return;
+  }
+  // 授权弹窗期间用户可能已经松手了，这种情况直接收工，别留着一直录
+  if(micWantStop){
+    try{ micStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e){}
+    micStream = null;
+    return;
+  }
+  var mime = pickRecMime();
+  micChunks = []; micBusy = true;
+  try{
+    micRec = mime ? new MediaRecorder(micStream, {mimeType:mime}) : new MediaRecorder(micStream);
+  }catch(e){
+    micBusy = false;
+    try{ if(micStream) micStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e2){}
+    micStream = null;
+    micTip('这台设备录不了音','录音格式不受支持，先用键盘的语音输入。');
+    return;
+  }
+  micRec.ondataavailable = function(e){ if(e.data && e.data.size) micChunks.push(e.data); };
+  micRec.onstop = function(){ finishMicRec(); };
+  try{ micRec.start(); }catch(e){}
+  $('#holdTalk').textContent = '松开结束';
+  $('#holdTalk').classList.add('rec');
+}
+
+function stopMicRec(){
+  micWantStop = true;
+  if(micRec && micRec.state === 'recording'){ try{ micRec.stop(); }catch(e){} }
+}
+
+async function finishMicRec(){
+  var type = (micRec && micRec.mimeType) || 'audio/webm';
+  try{ if(micStream) micStream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} }); }catch(e){}
+  micStream = null;
+  var blob = new Blob(micChunks, {type:type});
+  micChunks = []; micRec = null;
+  $('#holdTalk').classList.remove('rec');
+  $('#holdTalk').textContent = '按住说话';
+  if(blob.size < 2000){ micBusy = false; toast('太短了，再说一次'); return; }
+  toast('正在转成文字…');
+  try{
+    var fd = new FormData();
+    fd.append('file', blob, 'speech.' + blobExt(type));
+    fd.append('model', 'whisper-1');
+    fd.append('language', 'zh');
+    fd.append('response_format', 'json');
+    var r = await apiFetch(asrUrl(), {
+      method:'POST',
+      headers:{'Authorization':'Bearer '+S.apiKey},
+      body: fd
+    });
+    if(!r.ok){
+      var t = ''; try{ t = await r.text(); }catch(e){}
+      if(r.status === 404) micTip('当前接口不带语音转写','你用的这个服务商没有开放语音转文字。<br><br>换成官方接口就没有这项；用键盘上的语音输入，效果是一样的。');
+      else if(r.status === 401) micTip('Key 对不上','语音转写和聊天用的是同一个 Key，回设置里核对一下。');
+      else if(r.status === 400) micTip('这次没听清','服务端没认这段音频，再说一次试试。');
+      else micTip('没转成文字','服务端返回 '+r.status+'：'+String(t||'').slice(0,120));
+      return;
+    }
+    var j = null;
+    try{ j = await r.json(); }catch(e){}
+    var txt = (j && (j.text || (j.data && j.data[0] && j.data[0].text))) || '';
+    txt = String(txt).trim();
+    if(!txt){ toast('没听清，再说一次'); return; }
+    var inp = $('#input');
+    inp.value = (inp.value ? inp.value.replace(/\s+$/,'') + ' ' : '') + txt;
+    inp.style.display = '';
+    inp.style.height = 'auto';
+    inp.style.height = Math.min(inp.scrollHeight, 120) + 'px';
+    updateSendIcon();
+    try{ setVoiceMode(false); }catch(e){}
+    setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 60);
+  }catch(e){
+    micTip('没转成文字','网络或者接口有点问题，等一下再试。');
+  }finally{
+    micBusy = false;
+  }
+}
+
 (function(){
   var ht=$('#holdTalk');
-  ht.addEventListener('pointerdown',function(e){ e.preventDefault(); startRec(); });
-  ht.addEventListener('pointerup',function(){ stopRec(); });
-  ht.addEventListener('pointerleave',function(){ stopRec(); });
-  ht.addEventListener('pointercancel',function(){ stopRec(); });
+  function hasSR(){ return !!(window.SpeechRecognition||window.webkitSpeechRecognition); }
+  ht.addEventListener('pointerdown',function(e){
+    e.preventDefault();
+    if(hasSR()) startRec(); else startMicRec();
+  });
+  ht.addEventListener('pointerup',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
+  ht.addEventListener('pointerleave',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
+  ht.addEventListener('pointercancel',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
 })();
 $('#tgThink').addEventListener('click',function(){
   S.think=!S.think; saveS();
@@ -7757,8 +7972,93 @@ if(location.search.indexOf('diag=1') >= 0){
 
 /* ================= 版本检查 ================= */
 var APK_URL = 'https://qiuli0306.github.io/deepseek/deepseek.apk';
-var VER_URL = 'https://qiuli0306.github.io/deepseek/version.json';
+// 多线路：主站 + 镜像。
+// 注意：镜像只用来「取内容」，页面始终在 github.io 这个域名下运行。
+// 因为换域名等于换存储空间，本地对话会读不到 —— 这是最容易踩的坑。
+var SITE_BASE = 'https://qiuli0306.github.io/deepseek/';
+// 实测（国内手机网络）：gcore / fastly / testingcf 三个 jsDelivr 节点都能通，
+// 主站 cdn.jsdelivr.net 反而不稳，所以排后面
+var MIRROR_BASES = [
+  SITE_BASE,
+  'https://gcore.jsdelivr.net/gh/qiuli0306/deepseek@main/',
+  'https://fastly.jsdelivr.net/gh/qiuli0306/deepseek@main/',
+  'https://testingcf.jsdelivr.net/gh/qiuli0306/deepseek@main/',
+  'https://cdn.jsdelivr.net/gh/qiuli0306/deepseek@main/'
+];
+var VER_URL = SITE_BASE + 'version.json';
+var liveBase = SITE_BASE;          // 本次实际可用的线路
 var latestVer = null;
+
+function fetchTimeout(url, ms){
+  return new Promise(function(res, rej){
+    var done = false;
+    var t = setTimeout(function(){ if(!done){ done = true; rej(new Error('timeout')); } }, ms || 6000);
+    fetch(url, {cache:'no-store'}).then(function(r){
+      if(done) return;
+      done = true; clearTimeout(t);
+      if(r && r.ok) res(r); else rej(new Error('http'));
+    }).catch(function(e){
+      if(done) return;
+      done = true; clearTimeout(t); rej(e);
+    });
+  });
+}
+
+// 选线路：先问主站，给它 1.5 秒的优先时间。
+// 1.5 秒还没回来，就把镜像一起发出去，谁先回来用谁（先到先得）。
+// 这样正常网络下还是主站，网络差时也不会一个线路一个线路地干等。
+function pickBase(){
+  var bases = MIRROR_BASES.slice();
+  return new Promise(function(resolve){
+    var done = false, started = {};
+    function ok(base, json){
+      if(done) return;
+      done = true; liveBase = base;
+      resolve({ base: base, json: json });
+    }
+    function tryOne(base){
+      if(started[base]) return;
+      started[base] = 1;
+      fetchTimeout(base + 'version.json?t=' + Date.now(), 8000)
+        .then(function(r){ return r.json(); })
+        .then(function(j){ if(j && j.ver) ok(base, j); })
+        .catch(function(){});
+    }
+    tryOne(bases[0]);
+    setTimeout(function(){
+      if(done) return;
+      for(var i = 1; i < bases.length; i++) tryOne(bases[i]);
+    }, 1500);
+    setTimeout(function(){ if(!done){ done = true; resolve(null); } }, 10000);
+  });
+}
+
+// 把镜像上的新页面搬到「当前域名」的缓存里，再刷新。
+// 这样用户不用换域名，本地对话、设置、登录状态全都还在。
+// 会核对 APP_VERSION：镜像有缓存延迟，给的是旧版就换下一条线路，别白刷新一次。
+async function pullLatestHtml(wantVer){
+  var order = [liveBase].concat(MIRROR_BASES.filter(function(b){ return b !== liveBase; }));
+  var want = String(wantVer || '').replace(/"/g, '');
+  for(var i = 0; i < order.length; i++){
+    var base = order[i];
+    try{
+      var r = await fetchTimeout(base + 'index.html?t=' + Date.now(), 15000);
+      var txt = await r.text();
+      if(txt.indexOf("var APP_VERSION='") < 0) continue;
+      if(want && txt.indexOf("var APP_VERSION='" + want + "'") < 0) continue;
+      var sw = navigator.serviceWorker;
+      if(!sw || !sw.controller){
+        throw new Error('离线缓存还没准备好，请刷新页面后再试');
+      }
+      sw.controller.postMessage({ type:'set-shell', html: txt });
+      await new Promise(function(res){ setTimeout(res, 500); });
+      return true;
+    }catch(e){
+      if(String(e && e.message || '').indexOf('离线缓存') >= 0) throw e;
+    }
+  }
+  throw new Error('没有线路给出新版本');
+}
 function apkVersionNow(){
   try{ return (window.DSApp && window.DSApp.apkVersion) ? String(window.DSApp.apkVersion()||'') : ''; }
   catch(e){ return ''; }
@@ -7784,9 +8084,16 @@ function renderUpdList(entries, needApk){
   else { go.style.display='none'; $('#updGoGap').style.height='0'; }
 }
 
-function showUpd(entries, needApk, title){
+function showUpd(entries, needApk, title, needWeb){
   _updLog = entries || [];
   _needApk = !!needApk;
+  var web = $('#updWeb');
+  if(web){
+    web.style.display = needWeb ? 'block' : 'none';
+    web.textContent = '更新到最新网页';
+    web.disabled = false;
+    $('#updWebGap').style.height = needWeb ? '8px' : '0';
+  }
   $('#updTitle').textContent = title || (needApk ? '有新版本可用' : '更新内容');
   renderUpdList(_updLog, _needApk);
   $('#updMask').classList.add('on');
@@ -7800,8 +8107,8 @@ function parseVer(v){
 }
 
 function checkUpdate(manual){
-  fetch(VER_URL + '?t=' + Date.now(), {cache:'no-store'})
-    .then(function(r){ return r.json(); })
+  pickBase()
+    .then(function(hit){ if(!hit) throw new Error('no base'); return hit.json; })
     .then(function(j){
       latestVer = (j && j.ver) || null;
       var log = (j && j.log) || [];
@@ -7837,8 +8144,9 @@ function checkUpdate(manual){
       }
 
       if(!pageIsLatest){
-        // 页面内容旧了：只提示更新内容，不给下载按钮（避免误解成必须重装）
-        showUpd(pending, false, '发现更新');
+        // 页面内容旧了：给一个「更新到最新网页」按钮，不用重装 APK。
+        // 主站连不上时会自动改走镜像，内容仍然落在当前域名下，数据不受影响。
+        showUpd(pending, false, '发现更新', true);
         return;
       }
       // 网页有更新：每次弹一次，点「知道了」后不再弹
@@ -7856,10 +8164,29 @@ function checkUpdate(manual){
 }
 
 $('#dUpdate').addEventListener('click', function(){ checkUpdate(true); });
+$('#updWeb').addEventListener('click', async function(){
+  var btn = this;
+  btn.disabled = true;
+  btn.textContent = '正在更新…';
+  try{
+    await pullLatestHtml(latestVer);
+    localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
+    toast('已更新，正在刷新');
+    setTimeout(function(){ location.reload(); }, 500);
+  }catch(e){
+    btn.disabled = false;
+    btn.textContent = '更新到最新网页';
+    toast('这次没连上，换个网络再试一次');
+  }
+});
 $('#updGo').addEventListener('click', function(){
   localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
   $('#updMask').classList.remove('on');
-  try{ window.open(APK_URL, '_blank'); }catch(e){ location.href = APK_URL; }
+  // 安装包也走当前可用线路：主站连不上时自动用镜像下载
+  var base = liveBase || SITE_BASE;
+  if(!/\/$/.test(base)) base += '/';
+  var url = base + 'deepseek.apk';
+  try{ window.open(url, '_blank'); }catch(e){ location.href = url; }
 });
 $('#updLater').addEventListener('click', function(){
   localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
