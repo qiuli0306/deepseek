@@ -944,7 +944,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 14:05';
+var APP_VERSION='2026-11-30 16:20';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2656,6 +2656,29 @@ function bytesToBase64(bytes){
 
 // 把 DeepSeek 官方导出的会话 json 转成我们的结构
 // 从 URL / 路径里取出文件名（去掉 query 和目录）
+// 去掉扩展名并转小写，用于跨扩展名匹配图片
+// 官方导出里，附件文件名是「<附件id>_<原文件名>」，消息引用可能是其中之一，
+// 这里把所有可能的匹配键都列出来（全名 / 去扩展名 / 去 id 前缀 / 只留 id）
+function imgKeysOf(name){
+  var bn = imgBaseName(name);
+  if(!bn) return [];
+  var ks = [bn.toLowerCase(), stemOf(bn)];
+  var us = bn.indexOf('_');
+  if(us > 0){
+    var rest = bn.slice(us + 1);
+    ks.push(rest.toLowerCase());
+    ks.push(stemOf(rest));
+    ks.push(bn.slice(0, us).toLowerCase());
+  }
+  var out = [];
+  ks.forEach(function(k){ if(k && out.indexOf(k) < 0) out.push(k); });
+  return out;
+}
+
+function stemOf(name){
+  return String(name || '').replace(/\.[^.]+$/, '').toLowerCase();
+}
+
 function imgBaseName(src){
   return String(src || '').split('?')[0].split('#')[0].split('/').pop().trim();
 }
@@ -2668,10 +2691,20 @@ function extractImgRefs(m){
   // 1) fragments 里的图片类型
   (m.fragments || []).forEach(function(f){
     var t = (f.type || '').toUpperCase();
-    if(t === 'IMAGE' || t === 'IMG' || t === 'ATTACHMENT' || t === 'FILE' || t === 'IMAGE_URL'){
-      var src = f.content || f.url || f.file_name || f.name || f.image_url || f.src || f.path || f.href || '';
-      if(src) refs.push(String(src));
+    if(t !== 'IMAGE' && t !== 'IMG' && t !== 'ATTACHMENT' && t !== 'FILE' && t !== 'IMAGE_URL') return;
+    // 官方导出的附件片段长这样：{type:'FILE', files:[{id,file_name,export_path,is_image}]}
+    // 引用不在片段顶层，所以在 files 里，三个字段都收进来当候选键
+    if(Array.isArray(f.files) && f.files.length){
+      f.files.forEach(function(it){
+        if(!it || it.is_image === false) return;
+        if(it.file_name) refs.push(String(it.file_name));
+        if(it.id) refs.push(String(it.id));
+        if(it.export_path) refs.push(String(it.export_path));
+      });
+      return;
     }
+    var src = f.content || f.url || f.file_name || f.name || f.image_url || f.src || f.path || f.href || '';
+    if(src) refs.push(String(src));
   });
 
   // 2) 消息级字段（files / attachments / images / image_urls）
@@ -2736,8 +2769,13 @@ function dsSessionToConv(obj){
       msgs.push(mm);
     }
   }
-  // 去掉空的
-  msgs = msgs.filter(function(x){ return x.content && x.content.trim(); });
+  // 去掉空的。注意：只发了图片、没有文字的用户消息也要留下，
+  // 否则那条消息连同它的图片引用一起消失，图片只能挤到别的消息上。
+  msgs = msgs.filter(function(x){
+    if(x.content && x.content.trim()) return true;
+    if(x._imgRefs && x._imgRefs.length) return true;
+    return false;
+  });
   if(!msgs.length) return null;
   var _hasTitle = !!(obj.title && String(obj.title).trim());
   return {
@@ -3447,12 +3485,15 @@ async function importDeepSeekZip(file, onProgress){
       var conv = dsSessionToConv(obj);
       if(!conv){ skipped++; continue; }
 
-      // 处理附件图片：先读所有图建立 文件名→dataURL 映射，再按消息引用分配
+      // 处理附件图片：把 zip 里的图片读成 dataURL，再按消息里的引用挂回去。
+      // 官方导出的文件名是「<附件id>_<原文件名>」，而消息里引用的是原文件名或附件 id，
+      // 所以必须用「多种键」索引，否则一张都对不上。
       var sessId = obj.id || '';
       var atts = filesBySession[sessId] || [];
       if(atts.length){
-        var imgMap = {};
-        var attLimit = Math.min(atts.length, 30);
+        var imgList = [];      // [{keys:[...], data}]
+        var imgIndex = {};     // key → imgList 下标
+        var attLimit = Math.min(atts.length, 60);
         for(var a = 0; a < attLimit; a++){
           if(onProgress) onProgress({stage:'image', cur:i + 1, total:total, imgCur:a + 1, imgTotal:attLimit, imported:imported});
           await yieldToUI();
@@ -3463,43 +3504,62 @@ async function importDeepSeekZip(file, onProgress){
             var isPng = b[0]===0x89 && b[1]===0x50;
             if((isWebp || isJpg || isPng) && b.length < 900*1024){
               var mime = isWebp ? 'image/webp' : (isJpg ? 'image/jpeg' : 'image/png');
-              var bn = imgBaseName(atts[a].name);
-              imgMap[bn] = 'data:' + mime + ';base64,' + bytesToBase64(b);
+              var _idxs = imgList.length;
+              imgList.push({ keys: imgKeysOf(atts[a].name), data: 'data:' + mime + ';base64,' + bytesToBase64(b) });
+              imgList[_idxs].keys.forEach(function(k){
+                if(k && imgIndex[k] == null) imgIndex[k] = _idxs;
+              });
             }
           }catch(e2){}
         }
 
-        var usedNames = {};
+        var usedIdx = {};
         // 按每条消息里记录的引用，把图片挂到正确的消息上
         conv.msgs.forEach(function(msg){
           var refs = msg._imgRefs || [];
+          delete msg._imgRefs;
           if(!refs.length) return;
           var imgs = [];
           refs.forEach(function(ref){
-            var bn = imgBaseName(ref);
-            if(imgMap[bn] && !usedNames[bn]){
-              imgs.push(imgMap[bn]);
-              usedNames[bn] = true;
+            var cands = imgKeysOf(ref);
+            for(var ci = 0; ci < cands.length; ci++){
+              var idx2 = imgIndex[cands[ci]];
+              if(idx2 != null && !usedIdx[idx2]){
+                usedIdx[idx2] = 1;
+                imgs.push(imgList[idx2].data);
+                break;
+              }
             }
           });
           if(imgs.length) msg.images = imgs;
-          delete msg._imgRefs;
         });
 
-        // 没匹配上的图片（引用解析不出），退回挂到最后一条用户消息，避免丢图
+        // 引用没解析出来的图，按上传时间顺序补到最早那几条没有图的用户消息上。
+        // 挂到最新一条会把旧图变成「刚发的」，模型会当成新输入的上下文。
         var leftover = [];
-        Object.keys(imgMap).forEach(function(bn){
-          if(!usedNames[bn]) leftover.push(imgMap[bn]);
-        });
+        for(var li = 0; li < imgList.length; li++){
+          if(!usedIdx[li]) leftover.push(imgList[li].data);
+        }
         if(leftover.length){
-          for(var q = conv.msgs.length - 1; q >= 0; q--){
-            if(conv.msgs[q].role === 'user'){
-              conv.msgs[q].images = (conv.msgs[q].images || []).concat(leftover);
-              break;
+          var li2 = 0;
+          for(var q = 0; q < conv.msgs.length && li2 < leftover.length; q++){
+            if(conv.msgs[q].role === 'user' && !(conv.msgs[q].images && conv.msgs[q].images.length)){
+              conv.msgs[q].images = [leftover[li2++]];
             }
+          }
+          if(li2 < leftover.length){
+            var lastU = -1;
+            for(var q2 = conv.msgs.length - 1; q2 >= 0; q2--){ if(conv.msgs[q2].role === 'user'){ lastU = q2; break; } }
+            if(lastU >= 0) conv.msgs[lastU].images = (conv.msgs[lastU].images || []).concat(leftover.slice(li2));
           }
         }
       }
+
+      // 兜底：如果既没有文字也没有挂上图片（例如附件文件缺失），这条就别留了
+      conv.msgs = conv.msgs.filter(function(m){
+        return (m.content && m.content.trim()) || (m.images && m.images.length);
+      });
+      if(!conv.msgs.length) { skipped++; continue; }
 
       created.push(conv);
       imported++;
