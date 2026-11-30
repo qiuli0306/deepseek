@@ -230,9 +230,21 @@ body[data-theme="light"] .code code{color:#1f2937}
 .inputbar textarea{width:100%;background:none;border:0;outline:none;resize:none;
   font-size:16px;line-height:1.5;max-height:132px;min-height:26px;padding:2px 0;color:var(--fg)}
 .inputbar textarea::placeholder{color:var(--fg3)}
-.holdtalk{padding:7px 0;font-size:16px;color:var(--fg3);text-align:center;cursor:pointer;user-select:none;
+.holdtalk{padding:9px 0;margin:2px 0 4px;font-size:16px;font-weight:600;color:var(--fg2);text-align:center;
+  background:var(--card2);border-radius:14px;cursor:pointer;user-select:none;
   -webkit-user-select:none;touch-action:none}
-.holdtalk.rec{color:var(--blue-txt)}
+.holdtalk.rec{color:var(--blue-txt);background:var(--blue-soft)}
+/* 按住说话的整屏弹层（照官方那个样子做的） */
+.recoverlay{position:fixed;left:0;right:0;top:0;bottom:0;z-index:99990;display:none;
+  background:linear-gradient(to top, rgba(31,74,214,.92) 0%, rgba(31,74,214,.55) 22%, rgba(31,74,214,0) 52%);
+  pointer-events:none}
+.recoverlay.on{display:block}
+.recoverlay.cancel{background:linear-gradient(to top, rgba(120,32,32,.92) 0%, rgba(120,32,32,.5) 22%, rgba(120,32,32,0) 52%)}
+.rectip{position:absolute;left:0;right:0;bottom:20%;text-align:center;color:#fff;font-size:17px;font-weight:600;
+  letter-spacing:.5px;text-shadow:0 1px 6px rgba(0,0,0,.25)}
+.recwave{position:absolute;left:0;right:0;bottom:13.5%;height:34px;display:flex;align-items:center;justify-content:center;gap:3px}
+.recwave i{display:block;width:3px;height:6px;border-radius:2px;background:rgba(255,255,255,.55);
+  transition:height .09s linear}
 .ibrow{display:flex;align-items:center;gap:6px;margin-top:9px}
 .toggles{display:flex;gap:8px;flex:1;min-width:0;overflow:hidden}
 .toggle{display:flex;align-items:center;gap:4px;padding:4px 8px;border-radius:999px;
@@ -946,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 18:18';
+var APP_VERSION='2026-11-30 18:25';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5550,6 +5562,77 @@ function startRec(){
   catch(e){}
 }
 function stopRec(){ if(listening && rec){ try{ rec.stop(); }catch(e){} } }
+/* ---------- 按住说话的整屏弹层 ---------- */
+var recOverlay=null, recWave=null, recTip=null, recRAF=0, recCancel=false, recHolding=false;
+var recStartY=0, recApplyCancel=false, recAutoSend=true;
+var recAudioCtx=null, recAnalyser=null, recData=null, recFakeSeed=0;
+
+function buildOverlay(){
+  if(recOverlay) return;
+  recOverlay=document.createElement('div');
+  recOverlay.className='recoverlay';
+  var bars='';
+  for(var i=0;i<28;i++) bars+='<i></i>';
+  recOverlay.innerHTML='<div class="recwave">'+bars+'</div><div class="rectip">松手发送，上滑取消</div>';
+  document.body.appendChild(recOverlay);
+  recWave=recOverlay.querySelector('.recwave');
+  recTip=recOverlay.querySelector('.rectip');
+}
+function showOverlay(){
+  buildOverlay();
+  recCancel=false;
+  recOverlay.classList.remove('cancel');
+  recOverlay.classList.add('on');
+  recTip.textContent='松手发送，上滑取消';
+}
+function hideOverlay(){
+  if(recOverlay) recOverlay.classList.remove('on');
+  if(recRAF){ cancelAnimationFrame(recRAF); recRAF=0; }
+  try{ if(recAudioCtx){ recAudioCtx.close(); } }catch(e){}
+  recAudioCtx=null; recAnalyser=null; recData=null;
+}
+function attachAnalyser(){
+  try{
+    if(!micStream || !window.AudioContext) return;
+    recAudioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    var src=recAudioCtx.createMediaStreamSource(micStream);
+    recAnalyser=recAudioCtx.createAnalyser();
+    recAnalyser.fftSize=64;
+    src.connect(recAnalyser);
+    recData=new Uint8Array(recAnalyser.frequencyBinCount);
+  }catch(e){ recAnalyser=null; }
+}
+function waveTick(){
+  if(!recOverlay || !recOverlay.classList.contains('on')) return;
+  var bars=recWave.children, n=bars.length, i;
+  if(recAnalyser && recData){
+    recAnalyser.getByteFrequencyData(recData);
+    for(i=0;i<n;i++){
+      var v=recData[Math.floor(i*recData.length/n)]/255;
+      bars[i].style.height=(6+v*26).toFixed(1)+'px';
+    }
+  } else {
+    recFakeSeed+=0.18;
+    for(i=0;i<n;i++){
+      var w=Math.abs(Math.sin(recFakeSeed+i*0.5))*(0.55+Math.random()*0.45);
+      bars[i].style.height=(6+w*24).toFixed(1)+'px';
+    }
+  }
+  recRAF=requestAnimationFrame(waveTick);
+}
+function startWave(){ if(!recRAF) recRAF=requestAnimationFrame(waveTick); }
+
+function overlayCancelCheck(clientY){
+  var dy = recStartY - clientY;
+  var cancel = dy > 70;
+  if(cancel !== recApplyCancel){
+    recApplyCancel = cancel;
+    recCancel = cancel;
+    recOverlay.classList.toggle('cancel', cancel);
+    recTip.textContent = cancel ? '松开手指，取消发送' : '松手发送，上滑取消';
+  }
+}
+
 /* ---------- 按住录音 → 语音转文字 ----------
    走的是设置里同一个 API 地址和 Key（OpenAI 兼容的 /v1/audio/transcriptions）。
    好处：不用再让用户填一套东西；坏处：服务商不支持这个接口时就用不了。 */
@@ -5562,6 +5645,20 @@ function micTip(title, html){
   $('#dlgTitle').textContent = title;
   $('#dlgText').innerHTML = html;
   $('#dlgMask').classList.add('on');
+}
+// 语音走不下去时：提示 + 立刻退回键盘输入。
+// 不退出语音模式的话，输入框会一直隐藏着，看起来像"输入框消失了"
+function micFail(title, html){
+  try{ hideOverlay(); }catch(e){}
+  try{ setVoiceMode(false); }catch(e){}
+  micTip(title, html);
+}
+// 上滑取消：把这次录音整个丢掉，不上传
+function abortMicRec(){
+  try{ if(micRec && micRec.state === 'recording'){ micRec.onstop = null; micRec.stop(); } }catch(e){}
+  micRec = null; micChunks = []; micWantStop = true;
+  try{ if(micStream) micStream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} }); }catch(e){}
+  micStream = null; micBusy = false;
 }
 function asrUrl(){
   var base = cleanAscii(S.baseUrl || '').replace(/\/+$/,'') || 'https://api.deepseek.com';
@@ -5584,18 +5681,18 @@ function pickRecMime(){
 async function startMicRec(){
   if(micBusy) return;
   micWantStop = false;
-  if(!S.apiKey){ micTip('还没填 API Key','语音转文字和聊天用的是同一个接口，先在设置里把 API Key 填上，就能按住说话了。'); return; }
-  if(!canRecord()){ micTip('这个浏览器打不开麦克风','可以用键盘上的语音输入，长按麦克风键说话即可。'); return; }
+  if(!S.apiKey){ micFail('还没填 API Key','语音转文字和聊天用的是同一个接口，先在设置里把 API Key 填上，就能按住说话了。'); return; }
+  if(!canRecord()){ micFail('这个浏览器打不开麦克风','可以用键盘上的语音输入，长按麦克风键说话即可。'); return; }
   try{
     micStream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,channelCount:1}});
   }catch(err){
     var n = String((err && err.name) || '');
     if(n === 'NotAllowedError' || n === 'SecurityError'){
-      micTip('还没有麦克风权限','到系统设置里给这个应用打开「麦克风」，再回来按住说话就行。');
+      micFail('还没有麦克风权限','到系统设置里给这个应用打开「麦克风」，再回来按住说话就行。');
     } else if(n === 'NotFoundError' || n === 'OverconstrainedError'){
-      micTip('没找到麦克风','换个设备，或者用键盘的语音输入。');
+      micFail('没找到麦克风','换个设备，或者用键盘的语音输入。');
     } else {
-      micTip('麦克风打不开','系统拦了一下（'+(n||'未知原因')+'）。换个时间再试，或者先用键盘说话。');
+      micFail('麦克风打不开','系统拦了一下（'+(n||'未知原因')+'）。换个时间再试，或者先用键盘说话。');
     }
     return;
   }
@@ -5613,7 +5710,7 @@ async function startMicRec(){
     micBusy = false;
     try{ if(micStream) micStream.getTracks().forEach(function(t){ t.stop(); }); }catch(e2){}
     micStream = null;
-    micTip('这台设备录不了音','录音格式不受支持，先用键盘的语音输入。');
+    micFail('这台设备录不了音','录音格式不受支持，先用键盘的语音输入。');
     return;
   }
   micRec.ondataavailable = function(e){ if(e.data && e.data.size) micChunks.push(e.data); };
@@ -5621,6 +5718,7 @@ async function startMicRec(){
   try{ micRec.start(); }catch(e){}
   $('#holdTalk').textContent = '松开结束';
   $('#holdTalk').classList.add('rec');
+  attachAnalyser(); startWave();
 }
 
 function stopMicRec(){
@@ -5629,6 +5727,7 @@ function stopMicRec(){
 }
 
 async function finishMicRec(){
+  hideOverlay();
   var type = (micRec && micRec.mimeType) || 'audio/webm';
   try{ if(micStream) micStream.getTracks().forEach(function(t){ try{ t.stop(); }catch(e){} }); }catch(e){}
   micStream = null;
@@ -5651,10 +5750,10 @@ async function finishMicRec(){
     });
     if(!r.ok){
       var t = ''; try{ t = await r.text(); }catch(e){}
-      if(r.status === 404) micTip('当前接口不带语音转写','你用的这个服务商没有开放语音转文字。<br><br>换成官方接口就没有这项；用键盘上的语音输入，效果是一样的。');
-      else if(r.status === 401) micTip('Key 对不上','语音转写和聊天用的是同一个 Key，回设置里核对一下。');
-      else if(r.status === 400) micTip('这次没听清','服务端没认这段音频，再说一次试试。');
-      else micTip('没转成文字','服务端返回 '+r.status+'：'+String(t||'').slice(0,120));
+      if(r.status === 404) micFail('当前接口不带语音转写','你用的这个服务商没有开放语音转文字。<br><br>换成官方接口就没有这项；用键盘上的语音输入，效果是一样的。');
+      else if(r.status === 401) micFail('Key 对不上','语音转写和聊天用的是同一个 Key，回设置里核对一下。');
+      else if(r.status === 400) micFail('这次没听清','服务端没认这段音频，再说一次试试。');
+      else micFail('没转成文字','服务端返回 '+r.status+'：'+String(t||'').slice(0,120));
       return;
     }
     var j = null;
@@ -5669,9 +5768,14 @@ async function finishMicRec(){
     inp.style.height = Math.min(inp.scrollHeight, 120) + 'px';
     updateSendIcon();
     try{ setVoiceMode(false); }catch(e){}
-    setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 60);
+    if(recAutoSend){
+      // 官方的做法：松手就把话说出去，不用再点一次发送
+      setTimeout(function(){ try{ doSend(); }catch(e){} }, 50);
+    } else {
+      setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 60);
+    }
   }catch(e){
-    micTip('没转成文字','网络或者接口有点问题，等一下再试。');
+    micFail('没转成文字','网络或者接口有点问题，等一下再试。');
   }finally{
     micBusy = false;
   }
@@ -5680,13 +5784,34 @@ async function finishMicRec(){
 (function(){
   var ht=$('#holdTalk');
   function hasSR(){ return !!(window.SpeechRecognition||window.webkitSpeechRecognition); }
+  function yOf(e){
+    if(e && e.clientY != null) return e.clientY;
+    if(e && e.touches && e.touches[0]) return e.touches[0].clientY;
+    return recStartY;
+  }
   ht.addEventListener('pointerdown',function(e){
     e.preventDefault();
-    if(hasSR()) startRec(); else startMicRec();
+    if(hasSR()){ startRec(); return; }
+    recHolding = true; recApplyCancel = false; recCancel = false;
+    recStartY = yOf(e);
+    showOverlay(); startWave();
+    startMicRec();
   });
-  ht.addEventListener('pointerup',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
-  ht.addEventListener('pointerleave',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
-  ht.addEventListener('pointercancel',function(){ if(hasSR()) stopRec(); else stopMicRec(); });
+  ht.addEventListener('pointermove',function(e){
+    if(!recHolding || hasSR()) return;
+    overlayCancelCheck(yOf(e));
+  });
+  function endHold(){
+    if(!recHolding) return;
+    recHolding = false;
+    if(hasSR()){ stopRec(); hideOverlay(); return; }
+    if(recCancel){ abortMicRec(); hideOverlay(); toast('已取消'); return; }
+    hideOverlay();
+    stopMicRec();
+  }
+  ht.addEventListener('pointerup', endHold);
+  ht.addEventListener('pointercancel', endHold);
+  ht.addEventListener('pointerleave', function(){ if(recHolding) endHold(); });
 })();
 $('#tgThink').addEventListener('click',function(){
   S.think=!S.think; saveS();
