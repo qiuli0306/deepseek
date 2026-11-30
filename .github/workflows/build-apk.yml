@@ -83,48 +83,39 @@ jobs:
           echo "签名配置已写入："
           tail -8 android/app/build.gradle
 
-      # 图标：保持 icon-512.png 自带的白边，只做等比缩放（和官方一样，鲸鱼占七成、四周留白）。
-      # 不要裁白边再放大，那样鲸鱼会糊到边上被启动器切掉。
-      # 也不要删 mipmap-anydpi-v26/*.xml，删了系统会退回整图缩放。
+      # 图标：和以前 2.2 那版完全一样的做法 ——
+      # 不启用自适应图标（删掉 anydpi-v26 的 xml），直接把整张图等比缩放当图标。
+      # 之前我「修」成自适应图标后，鲸鱼被放大了约 27%，所以看着比官方大。
       - name: Generate app icons
         run: |
           set -e
           pip install --quiet pillow
           python3 - <<'PY'
-          from PIL import Image, ImageDraw
+          from PIL import Image
           import os
 
           art = Image.open('icon-512.png').convert('RGB')
-          aw, ah = art.size
           print('图标源尺寸:', art.size)
-
-          def make(size, frac, round_icon=False):
-              base = Image.new('RGB', (size, size), (255, 255, 255))
-              tw = int(size * frac); th = int(ah * tw / aw)
-              img = art.resize((tw, th), Image.LANCZOS)
-              base.paste(img, ((size - tw) // 2, (size - th) // 2))
-              if not round_icon:
-                  return base
-              canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-              mask = Image.new('L', (size, size), 0)
-              ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
-              canvas.paste(base, (0, 0), mask)
-              return canvas
 
           res = 'android/app/src/main/res'
           for d in ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']:
               out = os.path.join(res, 'mipmap-' + d)
               os.makedirs(out, exist_ok=True)
               scale = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}[d]
-              legacy = int(48 * scale)     # 旧式图标 48dp
-              fg = int(108 * scale)        # 自适应前景 108dp
-              make(legacy, 1.00).save(os.path.join(out, 'ic_launcher.png'))
-              make(legacy, 1.00, True).save(os.path.join(out, 'ic_launcher_round.png'))
-              make(fg, 1.00).save(os.path.join(out, 'ic_launcher_foreground.png'))
-              print('生成', out, legacy, fg)
+              size = int(48 * scale)
+              img = art.resize((size, size), Image.LANCZOS)
+              img.save(os.path.join(out, 'ic_launcher.png'))
+              img.save(os.path.join(out, 'ic_launcher_round.png'))
+              print('生成', out, size)
+
+          # 关键：删掉自适应图标配置，让启动器直接用上面这张 png
+          for f in ['ic_launcher.xml', 'ic_launcher_round.xml']:
+              fp = os.path.join(res, 'mipmap-anydpi-v26', f)
+              if os.path.exists(fp):
+                  os.remove(fp)
+                  print('已移除', fp)
           PY
-          echo "自适应图标保留："
-          ls android/app/src/main/res/mipmap-anydpi-v26/
+          echo "现在走的是普通图标（和 2.2 一致）"
 
       - name: Accept Android licenses
         run: yes | sudo ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
