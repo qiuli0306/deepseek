@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 18:28';
+var APP_VERSION='2026-11-30 19:44';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1111,9 +1111,13 @@ function idbAllKeys(){
 }
 function loadConvCaches(){
   return idbAllKeys().then(function(keys){
-    var ks = keys.filter(function(k){ return String(k).indexOf('conv_')===0; });
+    // 只取头部记录：分片键 conv_x#0 这种要排除
+    var ks = keys.filter(function(k){
+      var s2 = String(k);
+      return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
+    });
     if(!ks.length) return [];
-    return Promise.all(ks.map(function(k){ return idbGet(k).catch(function(){ return null; }); }))
+    return Promise.all(ks.map(function(k){ return readConvRecord(k).catch(function(){ return null; }); }))
       .then(function(arr){ return arr.filter(function(v){ return v && v.id && v.msgs; }); });
   });
 }
@@ -1127,6 +1131,154 @@ function idbDelKey(key){
     });
   });
 }
+/* ================= 存储分层：图片外置 + 大对话分片 =================
+   为什么要做：
+   iOS 的 WebKit 对「单条 IndexedDB 记录」有实际门槛，总量才 43MB 也会报
+   QuotaExceededError —— 因为一条对话里塞了几十张图的 base64，单条就十几 MB。
+   现在改成：
+     · 图片单独存 img:<hash>，消息里只留 ref:<hash> 引用
+     · 超过阈值的大对话按消息切成 conv_<id>#0/#1/…，头部记录存 __chunks
+   内存里的结构完全不变（m.images 仍是 dataURL），读的时候自动还原。
+*/
+var CHUNK_CHARS = 700000;
+var _imgWritten = {};
+var _chunkCount = {};
+
+function imgHash(s){
+  var h = 5381;
+  for(var i = 0; i < s.length; i++){ h = ((h << 5) + h + s.charCodeAt(i)) | 0; }
+  return (h >>> 0).toString(36) + '_' + s.length.toString(36);
+}
+
+// 估算打包后的体积（图片会被外置，所以不计图片本身）
+function packedEstChars(c){
+  var n = 0, ms = (c && c.msgs) || [];
+  for(var i = 0; i < ms.length; i++){
+    var m = ms[i];
+    n += (m.content ? m.content.length : 0);
+    n += (m.reasoning ? m.reasoning.length : 0);
+    if(m.images) n += m.images.length * 28;          // ref:<hash> 的长度
+    if(m.files) for(var k = 0; k < m.files.length; k++) n += (m.files[k].text ? m.files[k].text.length : 0);
+    n += 64;
+  }
+  return n;
+}
+
+function packConv(c){
+  var copy = {};
+  for(var k in c){ if(Object.prototype.hasOwnProperty.call(c, k)) copy[k] = c[k]; }
+  copy.msgs = ((c && c.msgs) || []).map(function(m){
+    var o = {};
+    for(var k2 in m){ if(Object.prototype.hasOwnProperty.call(m, k2)) o[k2] = m[k2]; }
+    if(m.images && m.images.length){
+      o.images = m.images.map(function(d){
+        if(typeof d !== 'string' || d.indexOf('data:') !== 0) return d;
+        return 'ref:' + imgHash(d);
+      });
+    }
+    return o;
+  });
+  return copy;
+}
+
+async function clearChunksFor(base, keep){
+  var had = _chunkCount[base] || 0;
+  for(var i = keep; i < had; i++){
+    try{ await idbDelKey(base + '#' + i); }catch(e){}
+  }
+  _chunkCount[base] = keep;
+}
+
+async function saveConvRecord(c){
+  if(!c) return false;
+  var base = 'conv_' + (c.id || 'cur');
+  var ms = c.msgs || [];
+  // ① 图片外置：同一张图只写一次（按内容哈希去重）
+  var puts = [];
+  for(var i = 0; i < ms.length; i++){
+    var im = ms[i].images || [];
+    for(var j = 0; j < im.length; j++){
+      var d = im[j];
+      if(typeof d !== 'string' || d.indexOf('data:') !== 0) continue;
+      var key = imgHash(d);
+      if(_imgWritten[key]) continue;
+      _imgWritten[key] = 1;
+      (function(kk, vv){ puts.push(idbSet('img:' + kk, vv).catch(function(){ return null; })); })(key, d);
+    }
+  }
+  if(puts.length) await Promise.all(puts);
+
+  var packed = packConv(c);
+  var est = packedEstChars(c);
+  if(est <= CHUNK_CHARS){
+    await clearChunksFor(base, 0);
+    await idbSet(base, packed);
+    return true;
+  }
+  // ② 大对话分片：按消息切块，单块控制在阈值内
+  var chunks = [], cur = [], curLen = 0;
+  (packed.msgs || []).forEach(function(m){
+    var len = (m.content ? m.content.length : 0) + (m.reasoning ? m.reasoning.length : 0) + 64;
+    if(cur.length && curLen + len > CHUNK_CHARS){ chunks.push(cur); cur = []; curLen = 0; }
+    cur.push(m); curLen += len;
+  });
+  if(cur.length) chunks.push(cur);
+  var head = {};
+  for(var k2 in packed){ if(k2 !== 'msgs') head[k2] = packed[k2]; }
+  head.__chunks = chunks.length;
+  await idbSet(base, head);
+  for(var ci = 0; ci < chunks.length; ci++){ await idbSet(base + '#' + ci, chunks[ci]); }
+  await clearChunksFor(base, chunks.length);
+  return true;
+}
+
+async function unpackConv(c){
+  if(!c || !c.msgs) return c;
+  for(var i = 0; i < c.msgs.length; i++){
+    var im = c.msgs[i].images || [];
+    if(!im.length) continue;
+    var out = [];
+    for(var j = 0; j < im.length; j++){
+      var v = im[j];
+      if(typeof v === 'string' && v.indexOf('ref:') === 0){
+        var got = null;
+        try{ got = await idbGet('img:' + v.slice(4)); }catch(e){}
+        if(got) out.push(got);
+      } else if(v){ out.push(v); }
+    }
+    c.msgs[i].images = out;
+  }
+  return c;
+}
+
+async function readConvRecord(key){
+  var obj = await idbGet(key);
+  if(!obj) return null;
+  if(obj.__chunks){
+    _chunkCount[key] = obj.__chunks;
+    var all = [];
+    for(var i = 0; i < obj.__chunks; i++){
+      var part = null;
+      try{ part = await idbGet(key + '#' + i); }catch(e){}
+      if(part) all = all.concat(part);
+    }
+    obj.msgs = all;
+    delete obj.__chunks;
+  } else {
+    _chunkCount[key] = 0;
+  }
+  await unpackConv(obj);
+  return obj;
+}
+
+async function deleteConvRecord(id){
+  var base = 'conv_' + id;
+  var n = _chunkCount[base] || 0;
+  try{ await idbDelKey(base); }catch(e){}
+  for(var i = 0; i < n; i++){ try{ await idbDelKey(base + '#' + i); }catch(e){} }
+  _chunkCount[base] = 0;
+}
+
 function idbHas(key){
   return idbGet(key).then(function(v){ return v !== undefined && v !== null; });
 }
@@ -1330,7 +1482,7 @@ function saveC(conv){
   try{
     // 传了对象就存那个（用于抽屉里操作非当前对话），没传还是存当前对话
     var c = conv || cur();
-    if(c) idbSet('conv_'+(c.id||'cur'), c).catch(function(err){
+    if(c) saveConvRecord(c).catch(function(err){
       if(!window.__quotaWarned && warnSaveFailed(err)){ window.__quotaWarned = true; }
     });
   }catch(e){}
@@ -1361,7 +1513,7 @@ function listMeta(c){
 }
 
 function saveCurOnly(){
-  try{ var c=cur(); if(c) idbSet('conv_'+(c.id||'cur'), c).catch(function(){}); }catch(e){}
+  try{ var c=cur(); if(c) saveConvRecord(c).catch(function(){}); }catch(e){}
 }
 
 // 紧急快照：切后台/关页面前用 localStorage 同步兜底
@@ -2100,7 +2252,7 @@ document.addEventListener('click',function(e){
     convs=convs.filter(function(c){ return !multiSel.has(c.id); });
     if(multiSel.has(curId)){ curId=null; }
     multiMode=false; multiSel.clear();
-    _delIds.forEach(function(did){ try{ idbDelKey('conv_'+did).catch(function(){}); }catch(e){} });
+    _delIds.forEach(function(did){ try{ deleteConvRecord(did).catch(function(){}); }catch(e){} });
     saveC(); saveListNow(); renderConvs(); renderChat(); updateHeadTitle();
   }
 });
@@ -2469,11 +2621,13 @@ function readImage(file){
     fr.onload=function(){
       var img=new Image();
       img.onload=function(){
-        var max=1600,w=img.width,h=img.height;
+        // 压缩参数：1600/0.82 → 1280/0.75。
+        // 单张从约 400KB 降到 200KB 左右，单条记录更不容易爆
+        var max=1280,w=img.width,h=img.height;
         if(w>max||h>max){ var k=Math.min(max/w,max/h); w=Math.round(w*k); h=Math.round(h*k); }
         var cv=document.createElement('canvas'); cv.width=w; cv.height=h;
         cv.getContext('2d').drawImage(img,0,0,w,h);
-        resolve(cv.toDataURL('image/jpeg',0.82));
+        resolve(cv.toDataURL('image/jpeg',0.75));
       };
       img.onerror=function(){ resolve(null); };
       img.src=fr.result;
@@ -3314,7 +3468,7 @@ async function finishImport(conv, close, setMsg){
     convs.unshift(conv);
     convs.sort(function(a,b){ return (b.ts||0) - (a.ts||0); });
   }
-  await idbSet('conv_' + conv.id, conv).catch(function(){});
+  await saveConvRecord(conv).catch(function(){});
   saveListNow();
   renderConvs(); updateHeadTitle();
   setMsg('导入成功：' + conv.msgs.length + ' 条消息', true);
@@ -3633,7 +3787,7 @@ async function importDeepSeekZip(file, onProgress){
 
   for(var w = 0; w < fresh.length; w++){
     if(onProgress) onProgress({stage:'save', cur:w + 1, total:fresh.length, imgCur:0, imgTotal:0, imported:imported});
-    await idbSet('conv_' + fresh[w].id, fresh[w]).catch(function(){});
+    await saveConvRecord(fresh[w]).catch(function(){});
     if(w % 5 === 4) await yieldToUI();
   }
   await idbSet('convs', convs).catch(function(){});
@@ -3736,7 +3890,7 @@ async function runStorageDiag(){
       convs.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
       if(typeof saveListNow === 'function') saveListNow();
       for(var q=0;q<convs.length;q++){
-        try{ await idbSet('conv_' + convs[q].id, convs[q]); }catch(e){}
+        try{ await saveConvRecord(convs[q]); }catch(e){}
         if(q % 10 === 9) await yieldToUI();
       }
       renderConvs(); renderChat(); updateHeadTitle();
@@ -3809,7 +3963,7 @@ async function shrinkAllImages(){
       await yieldToUI();
     }
     if(dirty){
-      await idbSet('conv_' + c.id, c).catch(function(){});
+      await saveConvRecord(c).catch(function(){});
       saveListNow();
     }
   }
@@ -6497,7 +6651,7 @@ $('#convMenu').addEventListener('click',function(e){
     convs=convs.filter(function(x){ return x.id!==id; });
     if(curId===id){ curId=null; renderChat(); updateHeadTitle(); }
     // 关键：同时删掉这条对话的单独缓存，否则重开会被恢复
-    try{ idbDelKey('conv_'+id).catch(function(){}); }catch(e){}
+    try{ deleteConvRecord(id).catch(function(){}); }catch(e){}
     saveC(); saveListNow(); renderConvs();
   }
 });
@@ -7148,7 +7302,7 @@ document.addEventListener('click',async function(e){
     convs=[]; curId=null;
     // 清掉所有单条缓存，否则重开会被恢复
     idbAllKeys().then(function(ks){
-      ks.filter(function(k){ return String(k).indexOf('conv_')===0; })
+      ks.filter(function(k){ return String(k).indexOf('conv_')===0 || String(k).indexOf('img:')===0; })
         .forEach(function(k){ idbDelKey(k).catch(function(){}); });
       idbSet('convs', []).catch(function(){});
     }).catch(function(){});
@@ -7427,7 +7581,7 @@ async function importFromJsonFile(file){
     if(!c.ts) c.ts = Date.now();
     if(existIds[c.id]){ skipped++; continue; }
     if(!Array.isArray(c.msgs) || !c.msgs.length) continue;
-    await idbSet('conv_' + c.id, c).catch(function(){});
+    await saveConvRecord(c).catch(function(){});
     convs.unshift(c);
     existIds[c.id] = true;
     added++;
