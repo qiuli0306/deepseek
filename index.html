@@ -958,7 +958,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 19:44';
+var APP_VERSION='2026-11-30 20:59';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1271,6 +1271,20 @@ async function readConvRecord(key){
   return obj;
 }
 
+// 文件模式下把图片目录整个清掉（清空全部对话时用）
+async function fsClearImages(){
+  if(!_fsApi) return;
+  try{
+    var r = await _fsApi.readdir({ path:'imgs', directory:'DATA' });
+    var fs2 = (r && r.files) || [];
+    for(var i = 0; i < fs2.length; i++){
+      var n = (typeof fs2[i] === 'string') ? fs2[i] : (fs2[i] && fs2[i].name);
+      if(!n) continue;
+      try{ await _fsApi.deleteFile({ path:'imgs/' + n, directory:'DATA' }); }catch(e){}
+    }
+  }catch(e){}
+}
+
 async function deleteConvRecord(id){
   var base = 'conv_' + id;
   var n = _chunkCount[base] || 0;
@@ -1359,19 +1373,28 @@ function idbAllKeys(){ return _fsMode ? fsKeys() : rawAllKeys(); }
 
 /* 是否已完成「从浏览器存储搬进原生目录」 */
 var MIGRATE_KEY = '__migrated';
+var PRIMARY_ORIGIN = 'https://qiuli0306.github.io';
+function isPrimaryOrigin(){
+  try{ return String(location.origin) === PRIMARY_ORIGIN; }catch(e){ return false; }
+}
+// 只在「主站 origin」下的搬家才算数。
+// 兜底页（localhost 源）读不到主站的旧数据，如果那时也打标记，
+// 用户回到主站后就再也不会搬，历史对话会像丢了一样。
 async function fsMigrated(){
   if(!_fsApi) return false;
   try{
     var r = await _fsApi.readFile({ path:'kv/' + fsSafeName(MIGRATE_KEY) + '.json', directory:'DATA', encoding:'utf8' });
     if(!r || !r.data) return false;
     var j = JSON.parse(String(r.data));
-    return !!(j && j.done);
+    if(!j || !j.done) return false;
+    if(j.origin && j.origin !== PRIMARY_ORIGIN) return false;   // 别的源打的标记，不采信
+    return true;
   }catch(e){ return false; }
 }
 async function fsMarkMigrated(info){
   try{
     await _fsApi.writeFile({ path:'kv/' + fsSafeName(MIGRATE_KEY) + '.json',
-      data: JSON.stringify(Object.assign({ done:true, at: Date.now() }, info || {})),
+      data: JSON.stringify(Object.assign({ done:true, at: Date.now(), origin: PRIMARY_ORIGIN }, info || {})),
       directory:'DATA', encoding:'utf8', recursive:true });
   }catch(e){}
 }
@@ -1454,6 +1477,13 @@ async function initStorageBackend(){
   try{ done = await fsMigrated(); }catch(e){}
   if(done){ _fsMode = true; return { mode:'fs', migrated:true }; }
 
+  if(!isPrimaryOrigin()){
+    // 走的是兜底页（连不上主站时）：数据目录照用，但绝不写死搬家标记，
+    // 等下次联网从主站打开时再真正搬一次
+    _fsMode = true;
+    window.__needMigrateHint = true;
+    return { mode:'fs', offline:true };
+  }
   var legacy = [];
   try{ legacy = await rawAllKeys(); }catch(e){}
   var legacyConvs = legacy.filter(function(k){
@@ -5604,9 +5634,11 @@ async function send(text, retryIndex, skipPush){
       // 这条判定每发一次就是一次完整计费，而角色扮演基本都不需要联网。
       // 用户明确说了「搜一下」的，走下面的显式分支，照常搜。
       var _rpNow = convIsRoleplay(c);
+      // 角色扮演时默认不搜（省掉一次判定），但只要话里有查询意图，照样问模型
+      var _maybeNeedSearch = /(搜|查|找一下|资料|设定|原型|出处|原作|出自|哪个作品|是谁|什么时候|哪一年|最新|新闻|价格|比分|天气|版本|更新了什么)/.test(_srcText);
       if(_explicit){
         _q = extractSearchQuery(_srcText).slice(0, 120);
-      } else if(_rpNow){
+      } else if(_rpNow && !_maybeNeedSearch){
         _q = '';
       } else {
         var _dec = await decideSearchQuery(_srcText, c);
@@ -5812,10 +5844,7 @@ async function send(text, retryIndex, skipPush){
     if(_sc && !_wasBottom){ _sc.scrollTop=_keepTop; autoScroll=false; }
     if(doWaifu) startWaifu(ai,c);
     if(S.autoplay && ai.content) speak(ai.content);
-    // 只有用户真的聊起来了（≥2 条）才生成标题，问一句就走的不花这次请求
-    var _userCount = 0;
-    for(var _ui2 = 0; _ui2 < c.msgs.length; _ui2++){ if(c.msgs[_ui2].role === 'user') _userCount++; }
-    if(S.autoTitle!==false && !c.titleGen && !c.titleManual && _userCount >= 2){ setTimeout(function(){ autoTitle(c); }, 300); }
+    if(S.autoTitle!==false && !c.titleGen && !c.titleManual){ setTimeout(function(){ autoTitle(c); }, 300); }
     if(isLogged()){ sbPushAll().catch(function(){}); }
   }
 }
@@ -6983,7 +7012,7 @@ function renderSettings(){
    '<div class="sec">'+t('about')+'</div>'+
    '<div class="group">'+
      '<div class="row"><span class="ic">'+ICON.info+'</span><span class="k">网页版本</span><span class="v" style="font-size:12.5px">'+APP_VERSION+'</span></div>'+
-     '<div class="row"><span class="ic">'+ICON.info+'</span><span class="k">存储状态</span><span class="v" style="font-size:12px">'+
+     '<div class="row tap" data-open="storageInfo"><span class="ic">'+ICON.info+'</span><span class="k">存储状态</span><span class="v" style="font-size:12px">'+
         (_storeState.idb||'未检测')+( _storeState.ready?' · 已就绪':' · 未就绪')+' · '+convs.length+' 个对话'+
         (_storeState.err?(' · '+_storeState.err):'')+
         (_storeState.lastErr?(' · '+esc(_storeState.lastErr.name)):'')+'</span></div>'+
@@ -7021,6 +7050,7 @@ function openSub(key){
   else if(key==='account'){ $('#subTitle').textContent=t('accountM'); box.innerHTML=subAccount(); }
   else if(key==='data'){ $('#subTitle').textContent=t('dataM'); box.innerHTML=subData(); }
   else if(key==='update'){ $('#subTitle').textContent=t('checkUpdate'); box.innerHTML=subUpdatePage(); renderUpdLogInto('#updLogBox'); }
+  else if(key==='storageInfo'){ box.innerHTML=subData(); showStorageInfo(); }
   else if(key==='agree'){ $('#subTitle').textContent=t('agreement'); box.innerHTML=subAgree(); }
   else if(key==='help'){ $('#subTitle').textContent=t('help'); box.innerHTML=subHelp(); }
   else if(key==='logout'){ $('#subTitle').textContent=t('logout'); box.innerHTML=subLogout(); }
@@ -7522,7 +7552,12 @@ document.addEventListener('click',async function(e){
       ks.filter(function(k){ return String(k).indexOf('conv_')===0 || String(k).indexOf('img:')===0; })
         .forEach(function(k){ idbDelKey(k).catch(function(){}); });
       idbSet('convs', []).catch(function(){});
+      if(_fsMode){ fsClearImages(); }
     }).catch(function(){});
+    // 主动清空之后，下次打开不该再提示「记录需要恢复」
+    _imgWritten = {}; _chunkCount = {};
+    _storeState.lastOkAt = 0;
+    try{ localStorage.removeItem(LASTOK_KEY); }catch(e){}
     saveC(); try{ localStorage.removeItem(CK); }catch(e){}
     renderConvs(); renderChat(); updateHeadTitle(); toast(t('cleared'));
   }
@@ -8013,7 +8048,12 @@ function applyTheme(){
   applyFont();
   try{
     var mode = (document.body.getAttribute('data-theme')==='light') ? 'light' : 'dark';
-    if(window.DSApp && window.DSApp.setStatusBar) window.DSApp.setStatusBar(mode);
+    if(window.DSApp && window.DSApp.setStatusBar){ window.DSApp.setStatusBar(mode); }
+    else {
+      // 新包没有 DSApp 桥，用 Capacitor 的 StatusBar 插件保持状态栏跟随主题
+      var SBP = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.StatusBar;
+      if(SBP && SBP.setStyle){ SBP.setStyle({ style: (mode==='light' ? 'DARK' : 'LIGHT') }).catch(function(){}); }
+    }
   }catch(e){}
   if(!$('#bgLayer')){
     var bl=document.createElement('div'); bl.id='bgLayer';
@@ -8557,8 +8597,8 @@ async function pullLatestHtml(wantVer){
   throw new Error('没有线路给出新版本');
 }
 function apkVersionNow(){
-  try{ return (window.DSApp && window.DSApp.apkVersion) ? String(window.DSApp.apkVersion()||'') : ''; }
-  catch(e){ return ''; }
+  try{ if(window.DSApp && window.DSApp.apkVersion) return String(window.DSApp.apkVersion()||''); }catch(e){}
+  return String(window.__apkVer || '');
 }
 
 var _updLog = [], _needApk = false;
@@ -8693,6 +8733,12 @@ $('#updX').addEventListener('click', function(){
   localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
   $('#updMask').classList.remove('on');
 });
+setTimeout(function(){
+  if(window.__needMigrateHint){
+    window.__needMigrateHint = false;
+    try{ toast('当前是离线页面：联网后从主站打开一次，历史对话会自动搬过来'); }catch(e){}
+  }
+}, 3000);
 setTimeout(function(){ checkUpdate(false); }, 2500);
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
@@ -8737,6 +8783,31 @@ window.addEventListener('popstate', function(){
   if(dr && dr.classList.contains('on')){ closeDrawer(); return; }
   // 都在最底层：交还给系统（退出 App）
 });
+
+// 原生返回键 / 侧滑返回：交给页面自己判断，避免一下就把 App 退掉
+function anyLayerOpen(){
+  var ids=['viewer','editPanel','pageThanks','pageSub','pageMain','drawer'];
+  for(var i=0;i<ids.length;i++){
+    var el=document.getElementById(ids[i]);
+    if(el && el.classList.contains('on')) return true;
+  }
+  return false;
+}
+(function(){
+  try{
+    var C=window.Capacitor;
+    var AppP=C && C.Plugins && C.Plugins.App;
+    if(!AppP || !AppP.addListener) return;
+    AppP.addListener('backButton', function(){
+      if(anyLayerOpen()){ try{ history.back(); }catch(e){} return; }
+      try{ AppP.exitApp(); }catch(e){}
+    });
+    // 顺带取一下安装包版本号（原来靠旧包的 DSApp 桥，新包没有）
+    if(AppP.getInfo){
+      AppP.getInfo().then(function(info){ window.__apkVer = (info && info.version) || ''; }).catch(function(){});
+    }
+  }catch(e){}
+})();
 
 /* ================= 启动 ================= */
 applyTheme();
@@ -8815,7 +8886,8 @@ applyLang();
 
       _storeReady = true;
       _loaded = true;
-      _storeState.idb='可用'; _storeState.ready=true; _storeState.count=convs.length;
+      if(_storeState.idb !== '文件存储' && _storeState.idb !== '浏览器存储'){ _storeState.idb='可用'; }
+      _storeState.ready=true; _storeState.count=convs.length;
       // 只有确实有数据、或确认是全新用户时才写回，避免空列表覆盖历史
       if(convs.length || window.__storeEmptyConfirmed){
         try{ idbSet('convs', convs).catch(function(){}); }catch(e){}
