@@ -944,7 +944,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-11-30 00:02';
+var APP_VERSION='2026-11-30 14:05';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1013,8 +1013,22 @@ try{ recentImgs=JSON.parse(localStorage.getItem('dsclone_recent')||'[]')||[]; }c
 
 /* ============ IndexedDB 存储（大容量，替代 localStorage 存对话） ============ */
 var _idbDB = null, _idbReady = false, _storeReady = false;
-var _storeState = { idb:'未检测', ready:false, count:0, err:'' };
+var _storeState = { idb:'未检测', ready:false, count:0, err:'', lastErr:null, lastOkAt:0 };
 var _loaded = false;
+// 上次成功写入的时间戳。用来判断「本地记录是不是被系统清过」：
+// 标记还在、对话却是空的 → 大概率被清理，而不是用户没聊过
+var LASTOK_KEY = 'dsclone_last_ok';
+function markSaveOk(){
+  _storeState.lastOkAt = Date.now();
+  try{ localStorage.setItem(LASTOK_KEY, String(_storeState.lastOkAt)); }catch(e){}
+}
+function lastOkTime(){
+  if(_storeState.lastOkAt) return _storeState.lastOkAt;
+  try{ return +(localStorage.getItem(LASTOK_KEY) || 0) || 0; }catch(e){ return 0; }
+}
+function errName(err){
+  return String((err && err.name) || '') || '未知错误';
+}
 function idbOpenDB(){
   return new Promise(function(res, rej){
     if(_idbDB) return res(_idbDB);
@@ -1024,18 +1038,41 @@ function idbOpenDB(){
       var db = rq.result;
       if(!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
     };
-    rq.onsuccess = function(){ _idbDB = rq.result; _idbReady = true; res(_idbDB); };
+    rq.onsuccess = function(){
+      var db = rq.result;
+      // 系统回收连接、或数据库被别处升级时，把句柄置空，下次写入自动重开
+      db.onclose = function(){ _idbDB = null; _idbReady = false; };
+      db.onversionchange = function(){ try{ db.close(); }catch(e){} _idbDB = null; _idbReady = false; };
+      _idbDB = db; _idbReady = true; res(db);
+    };
     rq.onerror = function(){ rej(rq.error); };
   });
 }
-function idbSet(key, val){
+// 这些错误代表「连接坏了」，不是「空间满了」——重开一次数据库通常就好了
+function _idbRetryable(err){
+  var n = String((err && err.name) || ''), m = String((err && err.message) || '');
+  if(n==='InvalidStateError' || n==='UnknownError' || n==='AbortError' ||
+     n==='NotFoundError' || n==='TransactionInactiveError') return true;
+  return /closing|closed|invalid state|unknown/i.test(m);
+}
+function _idbReset(){
+  try{ if(_idbDB) _idbDB.close(); }catch(e){}
+  _idbDB = null; _idbReady = false;
+}
+function idbSet(key, val, _retried){
   return idbOpenDB().then(function(db){
     return new Promise(function(res, rej){
-      var tx = db.transaction('kv', 'readwrite');
-      tx.objectStore('kv').put(val, key);
-      tx.oncomplete = function(){ res(true); };
-      tx.onerror = function(){ rej(tx.error); };
+      var tx;
+      try{ tx = db.transaction('kv', 'readwrite'); }catch(e){ return rej(e); }
+      try{ tx.objectStore('kv').put(val, key); }catch(e){ return rej(e); }
+      tx.oncomplete = function(){ markSaveOk(); res(true); };
+      tx.onerror = function(){ rej(tx.error || new Error('tx error')); };
+      tx.onabort = function(){ rej(tx.error || new Error('aborted')); };
     });
+  }).catch(function(err){
+    // 连接失效：重开数据库再试一次，多数情况这一下就恢复了
+    if(!_retried && _idbRetryable(err)){ _idbReset(); return idbSet(key, val, true); }
+    throw err;
   });
 }
 function idbGet(key){
@@ -1213,11 +1250,47 @@ function showStorageWarn(opt){
   };
 }
 
-// 保存失败时明确警告（不只是闪一下 toast）
+// 记录像是被系统清理过：标记还在、对话却是空的
+function showClearedWarn(whenTs){
+  var d = new Date(whenTs || Date.now());
+  function p2(n){ return (n<10?'0':'')+n; }
+  var whenTxt = (d.getMonth()+1)+'月'+d.getDate()+'日 '+p2(d.getHours())+':'+p2(d.getMinutes());
+  var mask = document.createElement('div');
+  mask.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99997;background:rgba(0,0,0,.66);display:flex;align-items:center;justify-content:center;padding:22px';
+  mask.innerHTML = '<div style="background:#fff;border-radius:18px;padding:22px 20px;max-width:334px;width:100%;box-shadow:0 18px 50px rgba(0,0,0,.35)">'+
+    '<div style="font-size:17px;font-weight:700;color:#1a1a1a;margin-bottom:10px;text-align:center">本地记录需要恢复</div>'+
+    '<div style="font-size:13.5px;line-height:1.8;color:#444">'+
+      '上一次成功保存是 <b>'+whenTxt+'</b>，但这次打开时本地对话是空的。<br><br>'+
+      '通常是系统清理了本地数据（存储紧张、长时间没打开、清缓存）。<br><br>'+
+      '如果你开过云同步，或者导出过备份文件，现在就能取回来。'+
+    '</div>'+
+    '<button id="cwCloud" style="width:100%;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-top:16px">去云同步恢复</button>'+
+    '<button id="cwFile" style="width:100%;padding:11px;border:0;border-radius:12px;background:#f1f3f6;color:#444;font-size:14px;margin-top:8px">导入备份文件</button>'+
+    '<button id="cwOk" style="width:100%;padding:9px;border:0;border-radius:12px;background:transparent;color:#999;font-size:13px;margin-top:6px">知道了</button>'+
+    '</div>';
+  document.body.appendChild(mask);
+  function bye(){ try{ document.body.removeChild(mask); }catch(e){} }
+  var c1 = document.getElementById('cwCloud');
+  if(c1) c1.onclick = function(){ bye(); try{ openSettings(); setTimeout(function(){ var r=document.querySelector('[data-open="data"]'); if(r) r.click(); },180); }catch(e){} };
+  var c2 = document.getElementById('cwFile');
+  if(c2) c2.onclick = function(){ bye(); try{ pickJsonImport(); }catch(e){} };
+  var c3 = document.getElementById('cwOk');
+  if(c3) c3.onclick = bye;
+}
+function maybeDetectCleared(){
+  if(convs.length) return;
+  var t = lastOkTime();
+  if(!t) return;                              // 从没存过，是新用户
+  if(Date.now() - t < 60000) return;          // 一分钟内刚存过，不打扰
+  setTimeout(function(){ try{ showClearedWarn(t); }catch(e){} }, 1200);
+}
+
 // 只有真正的 QuotaExceededError 才算存不下，别把其它错误误报成"空间不足"
 function warnSaveFailed(err){
   var name = String((err && err.name) || '');
   var msg  = String((err && err.message) || err || '');
+  // 把真实错误记下来，存储状态里能看到，别让错误凭空消失
+  _storeState.lastErr = { name:(name||'未知错误'), msg:msg.slice(0,120), at:Date.now() };
   var isQuota = (name === 'QuotaExceededError') || /quota.*exceed|exceeded the quota/i.test(msg);
   if(isQuota){
     // 查出到底是哪个额度满了，写清楚，别让用户去清理相册
@@ -1264,9 +1337,9 @@ function saveListNow(){
   if(!_loaded) return;
   try{
     idbSet('convs', convs.map(listMeta)).catch(function(err){
-      if(!warnSaveFailed(err)) toast('保存失败，请检查存储空间');
+      if(!warnSaveFailed(err)) toast('保存失败：'+errName(err));
     });
-  }catch(e){ if(!warnSaveFailed(e)) toast('保存失败：'+(e.message||'')); }
+  }catch(e){ if(!warnSaveFailed(e)) toast('保存失败：'+errName(e)); }
 }
 // 列表只保留元数据，消息体单独存在 conv_<id>
 function listMeta(c){
@@ -2070,15 +2143,24 @@ function mdLight(t){
   return safe.replace(/\n/g, '<br>');
 }
 
+// 长对话每次只渲染这么多条，进入时内存占用小，需要更早的再点加载
+// 折叠状态只放在内存里，不写进对话数据；重开对话回到默认（折叠）
+var _expMap = {};
+function expKey(c,i){ return (c && c.id ? c.id : '') + ':' + i; }
+function isExpanded(c,i){ return !!_expMap[expKey(c,i)]; }
+function setExpanded(c,i,v){ var k=expKey(c,i); if(v) _expMap[k]=1; else delete _expMap[k]; }
+var CHAT_PAGE = 30;
+// 单条回复超过这个字数就先折叠，只渲染开头，点开再看全部
+var FOLD_CHARS = 4000;
 function renderChat(){
   setTimeout(function(){ try{ renderMath(document.getElementById('msgs')); }catch(e){} }, 30);
   var c=cur(), msgs=$('#msgs'), welcome=$('#welcome');
-  if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = 80; }
+  if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
   if(!c||!c.msgs.length){ welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle(); return; }
   welcome.style.display='none';
   var ic=icons(), h='';
   // 长对话分页：只渲染最近 CHAT_LIMIT 条，避免上百条全量重绘卡顿
-  var CHAT_LIMIT = window.__chatLimit || 80;
+  var CHAT_LIMIT = window.__chatLimit || CHAT_PAGE;
   var startIdx = Math.max(0, c.msgs.length - CHAT_LIMIT);
   if(startIdx > 0){
     h += '<div id="chatMore" style="text-align:center;padding:12px;color:var(--fg3);font-size:13px;cursor:pointer">↑ 加载更早的 '+startIdx+' 条消息</div>';
@@ -2119,7 +2201,29 @@ function renderChat(){
     } else if(S.waifu && S.chatStyle==='bubble' && m.segs){
       inner = '';
     } else {
-      inner = md(cleanOut(m.content||'')) + '';
+      // 超长回复默认折叠：只渲染开头一段，点「展开全文」再看全部。
+      // 这是 iOS 上避免整段长文本一次撑爆渲染内存的关键
+      var _full = m.content || '';
+      var _folded = false;
+      var _body = _full;
+      var _expNow = isExpanded(c, idx);
+      if(!streaming && _full.length > FOLD_CHARS && !_expNow){
+        _body = _full.slice(0, FOLD_CHARS);
+        var _bp = _body.lastIndexOf('\n\n');
+        if(_bp > FOLD_CHARS * 0.6) _body = _body.slice(0, _bp);
+        // 别把代码块切一半，否则围栏没闭合会把后面整段吞进去
+        if((_body.split('```').length - 1) % 2 === 1){
+          var _cf = _body.lastIndexOf('```');
+          if(_cf > 0) _body = _body.slice(0, _cf);
+        }
+        _folded = true;
+      }
+      inner = md(cleanOut(_body));
+      if(_folded){
+        inner += '<div class="foldmore" data-fold="'+idx+'" style="margin-top:10px;padding:6px 0;color:var(--blue);font-size:13.5px;font-weight:600;cursor:pointer">展开全文（还有 '+Math.max(0,_full.length-_body.length)+' 字）▾</div>';
+      } else if(!streaming && _expNow && _full.length > FOLD_CHARS){
+        inner += '<div class="foldmore" data-fold="'+idx+'" data-close="1" style="margin-top:10px;padding:6px 0;color:var(--blue);font-size:13.5px;font-weight:600;cursor:pointer">收起 ▴</div>';
+      }
     }
     var usageHtml = '';
     if(S.showUsage && m.usage && !streaming){
@@ -2185,7 +2289,7 @@ function renderChat(){
   var cm = document.getElementById('chatMore');
   if(cm){
     cm.onclick = function(){
-      window.__chatLimit = (window.__chatLimit || 80) + 80;
+      window.__chatLimit = (window.__chatLimit || CHAT_PAGE) + CHAT_PAGE;
       var sc = $('#scroll');
       var keep = sc ? sc.scrollHeight : 0;
       renderChat();
@@ -4523,16 +4627,21 @@ function looksLikeRoleplay(c){
   return score >= 2;
 }
 
+// 角色扮演判定加锁：一旦判定成立就写进对话记录，不再回退。
+// 原因：looksLikeRoleplay 只看最近几条，判定会在两轮之间来回翻转，
+// 导致 system 消息条数每轮都变，缓存从第一条之后就全废。
+function convIsRoleplay(c){
+  if(!c) return false;
+  if(c._rp === true) return true;
+  if(looksLikeRoleplay(c)){ c._rp = true; try{ saveC(c); }catch(e){} return true; }
+  return false;
+}
+
 function buildMessagesCore(c, startAt){
   var arr=[];
-  // 若已做过自动压缩，且请求起点在压缩点之前，用摘要顶替那一段
-  var _cc = c._compact;
-  if(_cc && _cc.summary && startAt < (_cc.from || 0)){
-    arr.push({role:'user', content:'【前情提要】以下是这次对话之前的经过，请把它当作已经发生的事：\n\n' + _cc.summary});
-    arr.push({role:'assistant', content:'（已了解前情，继续。）'});
-    startAt = _cc.from || 0;
-  }
   // 系统提示词：用户自定义优先，否则默认带「沉浸叙事」预设（可关）
+  // 注意：system 必须放在最前面，前情提要紧随其后。
+  // 顺序一旦变动，整个前缀就和上一轮对不上，缓存全部作废。
   var _sys = '';
   if(S.sysPrompt && String(S.sysPrompt).trim()){
     _sys = String(S.sysPrompt).trim();
@@ -4544,9 +4653,17 @@ function buildMessagesCore(c, startAt){
   if(hint) arr.push({role:'system',content:hint});
   // 对话框模式的「像真人聊天」约束：只在闲聊时加
   // 角色扮演/写故事时加这条会压制叙事，让 AI 不敢展开
-  if(S.chatStyle==='bubble' && !looksLikeRoleplay(c)){
+  if(S.chatStyle==='bubble' && !convIsRoleplay(c)){
     arr.push({role:'system',content:
       '你现在是在聊天软件里和对方聊天，不是在写文章或写报告。要求：像真人一样口语化说话，可以有情绪、有停顿；不要分点、不要列清单、不要"首先其次最后"这种结构、不要标题；该短就短，该说长就说，不要为了简短而砍掉真心的内容。'});
+  }
+  // 若已做过自动压缩，且请求起点在压缩点之前，用摘要顶替那一段。
+  // 摘要一旦生成就不再改写，位置固定在 system 之后，前缀才稳得住。
+  var _cc = c._compact;
+  if(_cc && _cc.summary && startAt < (_cc.from || 0)){
+    arr.push({role:'user', content:'【前情提要】以下是这次对话之前的经过，请把它当作已经发生的事：\n\n' + _cc.summary});
+    arr.push({role:'assistant', content:'（已了解前情，继续。）'});
+    startAt = _cc.from || 0;
   }
   // 图片策略：按「总 token 预算」携带，而不是按「最近 N 条」
   // 原因：按条数会随着对话推进不断滑动，导致前缀反复变化、缓存全失效
@@ -4641,16 +4758,26 @@ var COMPACT_KEEP = 0.50;     // 保留后面 50% 的消息
 var COMPACT_MIN  = 24;       // 至少留这么多条不动
 var COMPACT_MAXLEN = 8000;   // 摘要最多这么多字
 
+// 从 from 往后累加消息 token（不构造数组，纯计算）
+function tailTokensFrom(c, from){
+  var n = 0, ms = (c && c.msgs) || [];
+  for(var i = Math.max(0, from|0); i < ms.length; i++) n += estMsgTokens(ms[i]);
+  return n;
+}
 // 判断是否该压（纯计算，不发请求）
+// 关键：判据必须是「压缩点之后的真实 token」，且压缩后必须真的降下来，
+// 否则每轮都会判定为需要压缩 → 每轮重写摘要 → 前缀每轮都变 → 缓存 0%。
 function needCompact(c){
   if(S.autoCompact === false) return false;      // 用户关了自动压缩
   if(!c || !c.msgs || c.msgs.length < COMPACT_MIN * 2) return false;
   if(c._compacting) return false;
   var cc = c._compact;
   var from = (cc && typeof cc.from === 'number') ? cc.from : 0;
-  // 用「已经要发的部分」估 token，避免一直压
-  var est = estArrTokens(buildMessagesCore(c, from));
-  return est > COMPACT_AT;
+  var tail = tailTokensFrom(c, from);
+  // 刚压过的话，要涨到阈值的 1.25 倍才值得再压一次（滞回，避免反复触发）
+  var trigger = COMPACT_AT;
+  if(cc && cc.at && (Date.now() - cc.at) < 6 * 3600 * 1000) trigger = Math.floor(COMPACT_AT * 1.25);
+  return tail > trigger;
 }
 
 // 真正执行压缩：顺着当前对话追加一条指令，命中缓存，成本极低
@@ -4662,14 +4789,30 @@ async function runCompact(c){
 
   var cc = c._compact;
   var curFrom = (cc && typeof cc.from === 'number') ? cc.from : 0;
-  var cut = curFrom + Math.floor((total - curFrom) * COMPACT_KEEP);
+  // 压缩点按 token 算，不能按条数：条数一半可能仍是几十万 token，
+  // 那样压完还超标，下一轮又会触发，陷入每轮重写摘要的死循环。
+  var target = Math.floor(COMPACT_AT * 0.60);
+  var sum = 0, cut = total;
+  for(var _i = total - 1; _i >= curFrom; _i--){
+    var _t = estMsgTokens(c.msgs[_i]);
+    if(sum + _t > target) break;
+    sum += _t; cut = _i;
+  }
   if(cut > total - COMPACT_MIN) cut = total - COMPACT_MIN;
-  if(cut <= curFrom) return false;
+  if(cut <= curFrom){ window.__compactNoNeed = true; return false; }
 
   c._compacting = true;
   try{
-    // 用完整上下文发（和正常请求一致，缓存命中率最高）
-    var msgs = buildMessagesCore(c, 0);
+    // 只把「要压的那一段」发给模型，避免额外买一次全量上下文
+    var msgs = [];
+    if(cc && cc.summary){
+      msgs.push({role:'system', content:'【更早的前情提要】\n\n' + cc.summary});
+    }
+    for(var _k = curFrom; _k < cut; _k++){
+      var _m = c.msgs[_k];
+      if(!_m || !_m.content) continue;
+      msgs.push({role:(_m.role === 'assistant' ? 'assistant' : 'user'), content:String(_m.content)});
+    }
     msgs.push({role:'user', content:
       '（先别继续剧情。请把以上全部内容整理成一份前情提要，最多 ' + COMPACT_MAXLEN + ' 字。\n\n' +
       '务必写得详细，宁可长一点也不要漏关键信息。需要保留：\n' +
@@ -4734,12 +4877,15 @@ async function manualCompact(){
   if(!S.apiKey){ toast('还没配置 API Key'); return; }
 
   toast('正在整理前情提要…');
+  window.__compactNoNeed = false;
   var ok = await runCompact(c);
   if(ok){
     toast('已完成，之后会带着前情提要聊天');
     renderChat(); renderConvs();
+  } else if(window.__compactNoNeed){
+    toast('这段内容已经是精简状态，暂时不用再整理');
   } else {
-    toast('压缩失败，可以稍后再试');
+    toast('这次没有整理成功，可以稍后再试');
   }
 }
 
@@ -4989,7 +5135,7 @@ async function send(text, retryIndex, skipPush){
         if(_searchCtx){
           // 只在这一轮给约束，不改 system，缓存不受影响
           // 角色扮演场景：查到的资料只当背景，不要停下来讲解
-          if(looksLikeRoleplay(c)){
+          if(convIsRoleplay(c)){
             _searchCtx += '\n\n【以上是查到的原作资料。你现在在接续剧情，' +
               '不要停下来讲解这些资料，也不要说「根据资料显示」之类的话，' +
               '只要让描写和对话自然符合原作事实就行。用不到的部分忽略即可。】';
@@ -5150,6 +5296,9 @@ async function send(text, retryIndex, skipPush){
     var doWaifu = S.waifu && S.chatStyle==='bubble' && ai.content && ai.content.indexOf('```')<0;
     if(doWaifu){ ai.segs=splitSentences(ai.content); ai.shown=1; }
     saveC(); renderConvs(); updateHeadTitle();
+    // 刚生成完的这条保持展开，免得正看着突然被折叠；
+    // 重新打开对话时它会回到默认折叠状态（折叠状态只存在内存里）
+    try{ setExpanded(c, c.msgs.length-1, true); }catch(e){}
     // 生成结束时会重绘一次消息。如果用户正在往上翻着读，
     // 这里要还原原来的阅读位置，不要跳到底部
     var _sc=$('#scroll');
@@ -5481,6 +5630,18 @@ document.addEventListener('click',async function(e){
   var cp=e.target.closest('.copy');
   if(cp){ copyText(decodeURIComponent(cp.dataset.code||'')); return; }
 
+  var fm=e.target.closest('.foldmore');
+  if(fm){
+    var fmc=cur(); if(!fmc) return;
+    var fmi=+fm.dataset.fold;
+    if(!fmc.msgs[fmi]) return;
+    var scF=$('#scroll'); var keepF=scF?scF.scrollTop:0;
+    setExpanded(fmc, fmi, !fm.hasAttribute('data-close'));
+    renderChat();
+    if(scF) scF.scrollTop=keepF;
+    return;
+  }
+
   var c2=e.target.closest('[data-copy]');
   if(c2){ var m=cur()&&cur().msgs[+c2.dataset.copy]; if(m) copyText(m.content||''); return; }
 
@@ -5680,6 +5841,15 @@ async function showStorageInfo(){
 
   var barColor = pct > 90 ? '#d93025' : (pct > 70 ? '#c26b00' : '#4d6bfe');
 
+  function fmtTs(ts){
+    if(!ts) return '';
+    var d = new Date(ts);
+    function p2(n){ return (n<10?'0':'')+n; }
+    return (d.getMonth()+1)+'-'+p2(d.getDate())+' '+p2(d.getHours())+':'+p2(d.getMinutes());
+  }
+  var okTxt  = lastOkTime() ? fmtTs(lastOkTime()) : '无记录';
+  var errTxt = _storeState.lastErr ? (esc(_storeState.lastErr.name)+' · '+fmtTs(_storeState.lastErr.at)) : '';
+
   var mask = document.createElement('div');
   mask.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99999;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;padding:20px';
   mask.innerHTML = '<div style="background:#fff;border-radius:18px;padding:20px;max-width:334px;width:100%;color:#222">'+
@@ -5694,6 +5864,8 @@ async function showStorageInfo(){
     '<div style="font-size:13.5px;line-height:2">'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">持久化</span><span>'+pTxt+'</span></div>'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">对话数量</span><span>'+convs.length+' 个</span></div>'+
+      '<div style="display:flex;justify-content:space-between"><span style="color:#888">最近保存</span><span>'+okTxt+'</span></div>'+
+      (errTxt ? '<div style="display:flex;justify-content:space-between;gap:10px"><span style="color:#888;flex:0 0 auto">最近异常</span><span style="color:#c26b00;text-align:right">'+errTxt+'</span></div>' : '')+
     '</div>'+
     '<div style="font-size:11.5px;color:#999;line-height:1.7;margin-top:12px">'+
       '这里显示的额度是浏览器给这个 App 的，和手机剩余空间不是一回事。'+
@@ -6041,7 +6213,8 @@ function renderSettings(){
      '<div class="row"><span class="ic">'+ICON.info+'</span><span class="k">网页版本</span><span class="v" style="font-size:12.5px">'+APP_VERSION+'</span></div>'+
      '<div class="row"><span class="ic">'+ICON.info+'</span><span class="k">存储状态</span><span class="v" style="font-size:12px">'+
         (_storeState.idb||'未检测')+( _storeState.ready?' · 已就绪':' · 未就绪')+' · '+convs.length+' 个对话'+
-        (_storeState.err?(' · '+_storeState.err):'')+'</span></div>'+
+        (_storeState.err?(' · '+_storeState.err):'')+
+        (_storeState.lastErr?(' · '+esc(_storeState.lastErr.name)):'')+'</span></div>'+
      '<div class="row tap" data-open="update"><span class="ic">'+ICON.info+'</span><span class="k">'+t('checkUpdate')+'</span><span class="v">1.0.2</span>'+CHEV+'</div>'+
      '<div class="row tap" data-open="agree"><span class="ic">'+ICON.doc+'</span><span class="k">'+t('agreement')+'</span>'+CHEV+'</div>'+
    '</div>'+
@@ -7751,11 +7924,14 @@ applyLang();
       if(convs.length || window.__storeEmptyConfirmed){
         try{ idbSet('convs', convs).catch(function(){}); }catch(e){}
       }
+      // 读了却什么都没有，但上次明明存过 → 提示可以恢复
+      maybeDetectCleared();
     }catch(e){
       _storeReady = false;
       _loaded = true;
       _storeState.idb='不可用'; _storeState.err=String(e&&e.message||e).slice(0,60);
-      setTimeout(function(){ toast('本地存储读取失败，本次聊天不会被保存'); }, 800);
+      _storeState.lastErr = { name:errName(e), msg:String(e&&e.message||e).slice(0,120), at:Date.now() };
+      setTimeout(function(){ toast('本地存储读取失败（'+errName(e)+'）'); }, 800);
     }
   })();
 })();
