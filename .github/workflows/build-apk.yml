@@ -83,19 +83,45 @@ jobs:
           echo "签名配置已写入："
           tail -8 android/app/build.gradle
 
-      # 图标：和以前 2.2 那版完全一样的做法 ——
-      # 不启用自适应图标（删掉 anydpi-v26 的 xml），直接把整张图等比缩放当图标。
-      # 之前我「修」成自适应图标后，鲸鱼被放大了约 27%，所以看着比官方大。
+      # 图标：按「鲸鱼本体」算尺寸，并去掉右下角水印（安卓桌面不显示那个）。
+      # 之前用「鲸鱼+水印」的整体边界算，鲸鱼实际只占 62%，所以一直偏小。
       - name: Generate app icons
         run: |
           set -e
           pip install --quiet pillow
           python3 - <<'PY'
-          from PIL import Image
+          from PIL import Image, ImageDraw
           import os
 
           art = Image.open('icon-512.png').convert('RGB')
-          print('图标源尺寸:', art.size)
+          w, h = art.size
+          px = art.load()
+
+          # 只框蓝色像素 = 鲸鱼本体（水印是浅灰，不会被算进来）
+          xs, ys = [], []
+          for y in range(h):
+              for x in range(w):
+                  r, g, b = px[x, y]
+                  if b > 140 and b - r > 40 and b - g > 30:
+                      xs.append(x); ys.append(y)
+          box = (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+          whale = art.crop(box)
+          aw, ah = whale.size
+          print('鲸鱼本体:', box, '->', whale.size)
+
+          FRAC = 0.78   # 鲸鱼宽度占图标的比例，和官方观感一致
+
+          def make(size, round_icon=False):
+              base = Image.new('RGB', (size, size), (255, 255, 255))
+              tw = int(size * FRAC); th = int(ah * tw / aw)
+              base.paste(whale.resize((tw, th), Image.LANCZOS), ((size - tw) // 2, (size - th) // 2))
+              if not round_icon:
+                  return base
+              canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+              mask = Image.new('L', (size, size), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+              canvas.paste(base, (0, 0), mask)
+              return canvas
 
           res = 'android/app/src/main/res'
           for d in ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']:
@@ -103,19 +129,18 @@ jobs:
               os.makedirs(out, exist_ok=True)
               scale = {'mdpi': 1, 'hdpi': 1.5, 'xhdpi': 2, 'xxhdpi': 3, 'xxxhdpi': 4}[d]
               size = int(48 * scale)
-              img = art.resize((size, size), Image.LANCZOS)
-              img.save(os.path.join(out, 'ic_launcher.png'))
-              img.save(os.path.join(out, 'ic_launcher_round.png'))
+              make(size).save(os.path.join(out, 'ic_launcher.png'))
+              make(size, True).save(os.path.join(out, 'ic_launcher_round.png'))
               print('生成', out, size)
 
-          # 关键：删掉自适应图标配置，让启动器直接用上面这张 png
+          # 不启用自适应图标，避免启动器再放大一层
           for f in ['ic_launcher.xml', 'ic_launcher_round.xml']:
               fp = os.path.join(res, 'mipmap-anydpi-v26', f)
               if os.path.exists(fp):
                   os.remove(fp)
                   print('已移除', fp)
           PY
-          echo "现在走的是普通图标（和 2.2 一致）"
+          echo "图标生成完毕（鲸鱼 78%，无水印）"
 
       - name: Accept Android licenses
         run: yes | sudo ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses || true
