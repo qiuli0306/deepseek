@@ -15,6 +15,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -30,14 +32,12 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      # 把网页也打进包里当离线兜底：连不上主站时用这一份，数据照样能读
       - name: Bundle page for offline fallback
         run: |
           set -e
           cp index.html www/app.html
           ls -lh www/
 
-      # 固定签名：从 Secrets 还原 debug.keystore，保证能和线上 APK 覆盖安装
       - name: Restore fixed signing key
         env:
           KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
@@ -56,9 +56,6 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
-      # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
-      # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
-      # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置和版本号显式写进工程。
       - name: Wire debug signing config
         run: |
           set -e
@@ -75,16 +72,13 @@ jobs:
           android.signingConfigs.debug.keyPassword = "android"
           android.buildTypes.debug.signingConfig = android.signingConfigs.debug
 
-          // ==== 版本号（必须高于线上 2.2 / versionCode 13，否则装不上）====
+          // ==== 版本号（必须高于线上 2.2 / versionCode 13）====
           android.defaultConfig.versionCode = 30
           android.defaultConfig.versionName = "3.0"
           EOF
           echo "签名与版本号已写入："
           tail -12 android/app/build.gradle
 
-      # 用专门做好的图标资源：鲸鱼撑满，右下水印保留。
-      # 关键：不要删 mipmap-anydpi-v26/ic_launcher.xml，
-      # 删了系统就退回「整图缩放」，白边一起缩，图标看着就变小了。
       - name: Copy app icons
         run: |
           set -e
@@ -134,3 +128,13 @@ jobs:
         with:
           name: deepseek-apk
           path: build-deepseek.apk
+
+      # 直接发布成 Release 资源：链接点开就是 .apk，不用解压
+      - name: Publish APK to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: APK ${{ github.run_number }}
+          body: "自动构建产物，可直接安装"
+          files: build-deepseek.apk
+          make_latest: true
