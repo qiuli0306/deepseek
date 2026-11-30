@@ -55,6 +55,28 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
+      # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
+      # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
+      # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置显式写进工程。
+      - name: Wire debug signing config
+        run: |
+          set -e
+          KS="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.config/.android"
+          cp "$KS" "$HOME/.config/.android/debug.keystore"
+          chmod 600 "$HOME/.config/.android/debug.keystore"
+          cat >> android/app/build.gradle <<EOF
+
+          // ==== 固定签名（CI 注入）====
+          android.signingConfigs.debug.storeFile = file("$KS")
+          android.signingConfigs.debug.storePassword = "android"
+          android.signingConfigs.debug.keyAlias = "androiddebugkey"
+          android.signingConfigs.debug.keyPassword = "android"
+          android.buildTypes.debug.signingConfig = android.signingConfigs.debug
+          EOF
+          echo "签名配置已写入："
+          tail -8 android/app/build.gradle
+
       - name: Copy app icons
         run: |
           set -e
