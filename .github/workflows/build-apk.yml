@@ -98,6 +98,10 @@ jobs:
           // ==== 版本号（必须高于线上 2.2 / versionCode 13，否则装不上）====
           android.defaultConfig.versionCode = 30
           android.defaultConfig.versionName = "3.0"
+
+          // ==== 只留手机用的 CPU 架构 ====
+          // sherpa-onnx 的 so 有 4 个架构（约 120MB），全带上包会很大
+          android.defaultConfig.ndk.abiFilters.addAll(["arm64-v8a", "armeabi-v7a"])
           EOF
           echo "签名配置已写入："
           tail -8 android/app/build.gradle
