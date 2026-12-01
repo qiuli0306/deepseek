@@ -1,8 +1,15 @@
 {
-  "ver": "2026-11-30 21:42",
+  "ver": "2026-12-01 08:54",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-01 08:54",
+      "notes": [
+        "发送 Word 文档时，本地读不出内容也能正常发出去，由服务端直接读原文件",
+        "文档格式不对时会说明具体是哪种情况，一看就知道该怎么处理"
+      ]
+    },
     {
       "ver": "2026-11-30 21:42",
       "notes": [
