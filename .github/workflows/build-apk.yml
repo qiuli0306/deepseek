@@ -28,6 +28,25 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # 原生插件（离线语音识别 + 本地代理）以压缩包形式存放在 index.html 末尾的隐藏块里，
+      # 这里在构建时取出来还原成 plugins/ds-native。
+      - name: Materialise ds-native plugin
+        run: |
+          set -e
+          python3 - <<'PY'
+          import re, base64
+          h = open('index.html', encoding='utf-8').read()
+          m = re.search(r'<script id="dsNativePkg" type="text/plain">(.*?)</script>', h, re.S)
+          if not m:
+              raise SystemExit('index.html 里找不到插件包')
+          open('/tmp/dsnative.tgz', 'wb').write(base64.b64decode(m.group(1)))
+          print('插件包已取出')
+          PY
+          tar xzf /tmp/dsnative.tgz -C .
+          echo "插件文件："
+          find plugins/ds-native -type f
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));p.dependencies['ds-native']='file:./plugins/ds-native';fs.writeFileSync('package.json',JSON.stringify(p,null,2));console.log('依赖已加：ds-native')"
+
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
@@ -84,7 +103,6 @@ jobs:
           tail -8 android/app/build.gradle
 
       # 图标：按「鲸鱼本体」算尺寸，并去掉右下角水印（安卓桌面不显示那个）。
-      # 之前用「鲸鱼+水印」的整体边界算，鲸鱼实际只占 62%，所以一直偏小。
       - name: Generate app icons
         run: |
           set -e
