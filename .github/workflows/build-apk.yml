@@ -76,27 +76,24 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
-      # sherpa-onnx 在 jitpack 上，而依赖解析发生在 app 模块，
-      # 只写插件自己的 repositories 不够，这里给根工程和 app 模块都加上。
-      - name: Add jitpack repository
+      # sherpa-onnx 直接在 jitpack 上按坐标拉，会因为仓库配置被忽略而失败。
+      # 改成：把 AAR 下载成 app/libs 里的本地文件，用 flatDir 依赖引用，绕开仓库解析。
+      # 顺带把插件里那条远程依赖删掉，避免重复解析。
+      - name: Fetch sherpa-onnx AAR
         run: |
           set -e
-          cat >> android/build.gradle <<'EOF'
-
-          allprojects {
-              repositories {
-                  maven { url 'https://jitpack.io' }
-              }
-          }
-          EOF
+          mkdir -p android/app/libs
+          curl -sSL --retry 3 --retry-delay 5 \
+            -o android/app/libs/sherpa.aar \
+            https://jitpack.io/com/github/k2-fsa/sherpa-onnx/sherpa-onnx/v1.13.5/sherpa-onnx-v1.13.5.aar
+          ls -lh android/app/libs/sherpa.aar
+          sed -i "/com.github.k2-fsa:sherpa-onnx/d" plugins/ds-native/android/build.gradle
+          grep -n "sherpa" plugins/ds-native/android/build.gradle || echo "插件里已无远程 sherpa 依赖"
           cat >> android/app/build.gradle <<'EOF'
 
-          repositories {
-              maven { url 'https://jitpack.io' }
-          }
+          repositories { flatDir { dirs 'libs' } }
+          dependencies { implementation(name: 'sherpa', ext: 'aar') }
           EOF
-          echo "jitpack 仓库已加入："
-          tail -6 android/build.gradle
           tail -4 android/app/build.gradle
 
       # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
@@ -130,6 +127,7 @@ jobs:
           tail -8 android/app/build.gradle
 
       # 图标：按「鲸鱼本体」算尺寸，并去掉右下角水印（安卓桌面不显示那个）。
+      # 之前用「鲸鱼+水印」的整体边界算，鲸鱼实际只占 62%，所以一直偏小。
       - name: Generate app icons
         run: |
           set -e
@@ -215,8 +213,9 @@ jobs:
           "$BT/apksigner" verify --print-certs "$APK" | tee /tmp/apk.txt
           grep -qi "6fe863f6c67a46172779745dfa37248bed2765319311555fa9bb55a2508e0692" /tmp/apk.txt
           cp "$APK" deepseek.apk
+          BT2=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          "$BT2/aapt" dump badging "$APK" | head -1 || true
           ls -lh deepseek.apk
-          "$BT/aapt" dump badging deepseek.apk | head -1 || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -225,7 +224,8 @@ jobs:
           path: deepseek.apk
 
       # 直接发布成 Release 资源：链接点开就是 .apk，不用解压
-      # 固定地址：https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk
+      # 固定地址永远是「最新一版」：
+      #   https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk
       - name: Publish APK to release
         uses: softprops/action-gh-release@v2
         with:
