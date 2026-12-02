@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <!-- 安全策略：只允许本页脚本，阻止外部脚本注入（防轻量劫持） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; object-src 'none'; base-uri 'self';">
+<!-- 只放行 51.la 的统计脚本域名，其它外部脚本仍然禁止（防轻量劫持） -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; object-src 'none'; base-uri 'self';">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="mobile-web-app-capable" content="yes">
