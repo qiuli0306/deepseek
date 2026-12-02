@@ -77,25 +77,28 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
-      # sherpa-onnx 直接在 jitpack 上按坐标拉，会因为仓库配置被忽略而失败。
-      # 改成：把 AAR 下载成 app/libs 里的本地文件，用 flatDir 依赖引用，绕开仓库解析。
-      # 顺带把插件里那条远程依赖删掉，避免重复解析。
+      # sherpa-onnx 的 AAR 必须放在「用到它的模块」里：
+      # 用 sherpa 的 Java 代码在 ds-native 插件模块，所以 AAR 要进插件的 libs，
+      # 放 app/libs 对插件编译没有帮助（依赖不会反向传递）。
       - name: Fetch sherpa-onnx AAR
         run: |
           set -e
-          mkdir -p android/app/libs
+          mkdir -p plugins/ds-native/android/libs
           curl -sSL --retry 3 --retry-delay 5 \
-            -o android/app/libs/sherpa.aar \
+            -o plugins/ds-native/android/libs/sherpa.aar \
             https://jitpack.io/com/github/k2-fsa/sherpa-onnx/sherpa-onnx/v1.13.5/sherpa-onnx-v1.13.5.aar
-          ls -lh android/app/libs/sherpa.aar
+          ls -lh plugins/ds-native/android/libs/sherpa.aar
+          # 去掉插件里那条远程依赖（仓库解析走不通），改成引用本地 AAR
           sed -i "/com.github.k2-fsa:sherpa-onnx/d" plugins/ds-native/android/build.gradle
-          grep -n "sherpa" plugins/ds-native/android/build.gradle || echo "插件里已无远程 sherpa 依赖"
-          cat >> android/app/build.gradle <<'EOF'
+          cat >> plugins/ds-native/android/build.gradle <<'EOF'
 
           repositories { flatDir { dirs 'libs' } }
-          dependencies { implementation(name: 'sherpa', ext: 'aar') }
+          dependencies {
+              implementation(name: 'sherpa', ext: 'aar')
+          }
           EOF
-          tail -4 android/app/build.gradle
+          echo "===== 插件 build.gradle 末尾 ====="
+          tail -8 plugins/ds-native/android/build.gradle
 
       # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
       # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
