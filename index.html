@@ -974,7 +974,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-02 19:28';
+var APP_VERSION='2026-12-02 21:11';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5421,7 +5421,10 @@ function tailTokensFrom(c, from){
 // 否则每轮都会判定为需要压缩 → 每轮重写摘要 → 前缀每轮都变 → 缓存 0%。
 function needCompact(c){
   if(S.autoCompact === false) return false;      // 用户关了自动压缩
-  if(!c || !c.msgs || c.msgs.length < COMPACT_MIN * 2) return false;
+  // 门槛按 token 算就够了，别再卡条数：
+  // 角色扮演一条回复两三千 token，40 万 token 可能只有三十几条，
+  // 卡 48 条会导致永远不自动压缩（用户只能手动点，而手动又容易卡）
+  if(!c || !c.msgs || c.msgs.length < 6) return false;
   if(c._compacting) return false;
   var cc = c._compact;
   var from = (cc && typeof cc.from === 'number') ? cc.from : 0;
@@ -5437,7 +5440,7 @@ async function runCompact(c){
   if(!c || c._compacting) return false;
   if(!S.apiKey) return false;
   var total = (c.msgs || []).length;
-  if(total < COMPACT_MIN * 2) return false;
+  if(total < 12) return false;
 
   var cc = c._compact;
   var curFrom = (cc && typeof cc.from === 'number') ? cc.from : 0;
@@ -5450,10 +5453,12 @@ async function runCompact(c){
     if(sum + _t > target) break;
     sum += _t; cut = _i;
   }
-  if(cut > total - COMPACT_MIN) cut = total - COMPACT_MIN;
+  // 尾部只留 6 条：留 24 条等于留了好几万 token，压完还是超阈值，白压
+  if(cut > total - 6) cut = total - 6;
   if(cut <= curFrom){ window.__compactNoNeed = true; return false; }
 
   c._compacting = true;
+  c._compactStart = Date.now();
   try{
     // 只把「要压的那一段」发给模型，避免额外买一次全量上下文
     var msgs = [];
@@ -5483,11 +5488,22 @@ async function runCompact(c){
       max_tokens: 16000,      // 8000 字摘要约需 12000 token
       stream: false
     };
-    var res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/chat/completions', {
-      method:'POST',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
-      body: JSON.stringify(body)
-    });
+    // 压缩请求可能很大（十几万 token），iOS 上会卡很久甚至挂住。
+    // 加 120 秒超时，卡住就放弃并把标记复位，用户还能再点。
+    var _cAbort = null, _cTimer = null;
+    try{ _cAbort = new AbortController(); }catch(e){}
+    if(_cAbort){ _cTimer = setTimeout(function(){ try{ _cAbort.abort(); }catch(e){} }, 120000); }
+    var res;
+    try{
+      res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/chat/completions', {
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
+        body: JSON.stringify(body),
+        signal: _cAbort ? _cAbort.signal : undefined
+      });
+    }finally{
+      if(_cTimer) clearTimeout(_cTimer);
+    }
     if(!res.ok) return false;
     var j = await res.json();
     var txt = (j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content) || '';
@@ -5515,6 +5531,7 @@ async function runCompact(c){
     return false;
   }finally{
     c._compacting = false;
+    c._compactStart = 0;
   }
 }
 
@@ -5525,10 +5542,14 @@ async function manualCompact(){
     toast('对话还太短，不需要压缩');
     return;
   }
-  if(c._compacting){ toast('正在压缩中，请稍等'); return; }
+  // 万一上一次压缩挂住了（网络或超时），超过 3 分钟就当作已结束，允许重试
+  if(c._compacting && (Date.now() - (c._compactStart || 0)) > 180000){
+    c._compacting = false;
+  }
+  if(c._compacting){ toast('还在整理中，再等一会儿'); return; }
   if(!S.apiKey){ toast('还没配置 API Key'); return; }
 
-  toast('正在整理前情提要…');
+  toast('正在整理前情提要，大约需要 1 分钟，别关页面…');
   window.__compactNoNeed = false;
   var ok = await runCompact(c);
   if(ok){
@@ -9315,7 +9336,26 @@ try{ initCustomFonts(); }catch(e){}
 </script>
 
 <script charset="UTF-8" id="LA_COLLECT" src="//sdk.51.la/js-sdk-pro.min.js"></script>
-<script>try{LA.init({id:"3RtvZ3hdbBdH14Cu",ck:"3RtvZ3hdbBdH14Cu",autoTrack:false,hashMode:true})}catch(e){}</script>
+<script>try{LA.init({id:"3RtvZ3hdbBdH14Cu",ck:"3RtvZ3hdbBdH14Cu",autoTrack:true,hashMode:true})}catch(e){}</script>
+<script>
+/* 客户端版本埋点：一眼看出还有多少人用 2.2 / 3.0 / 网页版。
+   每个会话只报一次，省事件额度（免费版每月 1 万条）。 */
+(function(){
+  try{
+    if(sessionStorage.getItem("ds_client_reported")) return;
+    sessionStorage.setItem("ds_client_reported","1");
+    var tag = "client_web";
+    if(window.Capacitor) tag = "client_3.0";
+    else if(window.DSApp) tag = "client_2.2";
+    if(window.LA && typeof window.LA.track === "function") window.LA.track(tag);
+    // 同时把版本写进地址栏，后台「受访页」能直接分开看（不吃事件额度）
+    var v = (tag === "client_2.2") ? "2.2" : (tag === "client_3.0" ? "3.0" : "web");
+    if(location.search.indexOf("v=") < 0){
+      try{ history.replaceState(null, "", location.pathname + "?v=" + v); }catch(e){}
+    }
+  }catch(e){}
+})();
+</script>
 <script>
 /* 停留时长统计：完全静默，不上报任何内容，只按刻度记一次「还在用」 */
 (function(){
