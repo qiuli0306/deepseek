@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-01 18:15",
+  "ver": "2026-12-02 19:28",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-02 19:28",
+      "notes": [
+        "历史消息不再显示“重新生成”，只有最后一条回复有，翻旧对话时不容易误触",
+        "去掉了打开 App 时的备份提醒弹窗"
+      ]
+    },
     {
       "ver": "2026-12-01 18:15",
       "notes": [

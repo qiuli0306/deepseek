@@ -974,7 +974,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-01 18:15';
+var APP_VERSION='2026-12-02 19:28';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2044,7 +2044,13 @@ function openAiMenu(idx, px, py){
   menu.innerHTML=
     '<button data-aact="copy">'+ico('copy')+'<span>复制</span></button>'+
     '<button data-aact="select">'+ico('select')+'<span>选择文本</span></button>'+
-    '<button data-aact="retry">'+ico('retry')+'<span>重新生成</span></button>'+
+    ((function(){
+      // 同样只在最后一条 AI 回复上给「重新生成」
+      for(var _li = idx + 1; _li < c.msgs.length; _li++){
+        if(c.msgs[_li] && c.msgs[_li].role === 'assistant') return '';
+      }
+      return '<button data-aact="retry">'+ico('retry')+'<span>重新生成</span></button>';
+    })())+
     '<button data-aact="good">'+ico('up')+'<span>喜欢</span></button>'+
     '<button data-aact="bad">'+ico('down')+'<span>不喜欢</span></button>'+
     '<button data-aact="speak">'+ico('speaker')+'<span>朗读</span></button>'+
@@ -2661,13 +2667,20 @@ function renderChat(){
         '</button>'+
       '</div>';
     }
+    // 「重新生成」只在最后一条 AI 回复上出现（历史回复不给，避免误触重写旧内容）
+    var isLastAi = true;
+    for(var _li = idx + 1; _li < c.msgs.length; _li++){
+      if(c.msgs[_li] && c.msgs[_li].role === 'assistant'){ isLastAi = false; break; }
+    }
     var toolsHtml= usageHtml + '<div class="tools"><div class="l">'+ verHtml +
         '<button data-copy="'+idx+'" title="复制">'+ic.copy+'</button>'+
         '<button data-good="'+idx+'" title="有帮助">'+ic.up+'</button>'+
         '<button data-bad="'+idx+'" title="没帮助">'+ic.down+'</button>'+
         '<button data-speak="'+idx+'" title="朗读">'+ic.speaker+'</button>'+
         '<button data-share="'+idx+'" title="分享">'+ic.share+'</button>'+
-      '</div><div class="r"><button data-retry="'+idx+'" title="重新生成">'+ic.refresh+'</button></div></div>';
+      '</div><div class="r">'+
+        (isLastAi ? '<button data-retry="'+idx+'" title="重新生成">'+ic.refresh+'</button>' : '')+
+      '</div></div>';
     var aiName = esc(S.aiName||m.model||'DeepSeek');
 
     if(parts && parts.length){
@@ -9065,7 +9078,8 @@ setTimeout(function(){ checkUpdate(false); }, 2500);
 setTimeout(function(){ try{ warnStorageIfTight(); }catch(e){} }, 1600);
 
 /* 太久没备份也提醒一次 */
-setTimeout(function(){ try{ remindBackupIfStale(); }catch(e){} }, 2400);
+// 备份提醒已按需求停用：不再向任何人弹出
+setTimeout(function(){ /* remindBackupIfStale() 已停用 */ }, 2400);
 
 
 /* 隐藏启动动画：等首屏渲染完成再淡出 */
