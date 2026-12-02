@@ -207,6 +207,14 @@ jobs:
           echo "===== 关键错误 ====="
           grep -A12 -m1 "What went wrong" /tmp/gradle.log || true
           grep -B1 -A6 -m1 "Execution failed for task" /tmp/gradle.log || true
+          echo
+          echo "===== Java 编译错误明细 ====="
+          grep -n "error:" /tmp/gradle.log | head -40 || true
+          grep -n "^e: " /tmp/gradle.log | head -40 || true
+          echo
+          echo "===== 出错的源文件位置 ====="
+          grep -B3 -A3 "error:" /tmp/gradle.log | head -80 || true
+          echo
           echo "===== 环境 ====="
           java -version 2>&1 | head -3 || true
           echo "ANDROID_HOME=$ANDROID_HOME"
