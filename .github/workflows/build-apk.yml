@@ -28,8 +28,9 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # 原生插件（离线语音识别 + 本地代理）以压缩包形式存放在 index.html 末尾的隐藏块里，
+      # 原生插件（离线语音识别）以压缩包形式存放在 index.html 末尾的隐藏块里，
       # 这里在构建时取出来还原成 plugins/ds-native。
+      # 好处：上传网页的时候就顺带把插件带上了，不用在仓库里手建文件、也不用粘 base64。
       - name: Materialise ds-native plugin
         run: |
           set -e
@@ -118,6 +119,11 @@ jobs:
           // ==== 版本号（必须高于线上 2.2 / versionCode 13，否则装不上）====
           android.defaultConfig.versionCode = 30
           android.defaultConfig.versionName = "3.0"
+
+          // ==== 最低系统版本 ====
+          // Capacitor 默认 22，但 ds-native 插件用了 23 的 API，
+          // 合并清单时会报 minSdkVersion 冲突，这里统一提到 24（和旧版 2.2 一致）
+          android.defaultConfig.minSdkVersion = 24
 
           // ==== 只留手机用的 CPU 架构 ====
           // sherpa-onnx 的 so 有 4 个架构（约 120MB），全带上包会很大
