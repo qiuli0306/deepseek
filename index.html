@@ -1011,7 +1011,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 01:52';
+var APP_VERSION='2026-12-04 02:00';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3415,12 +3415,36 @@ function ensureProxyPort(){
 function openExternal(url){
   var B = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.DsBridge;
   if(B && B.openUrl){
-    B.openUrl({ url: url }).catch(function(){
-      try{ window.open(url, '_blank'); }catch(e){ location.href = url; }
-    });
+    B.openUrl({ url: url }).catch(function(){ showLinkPanel(url); });
     return;
   }
-  try{ window.open(url, '_blank'); }catch(e){ location.href = url; }
+  // 老版本 App 的 WebView 打不开外部链接 → 直接把链接给用户自己点
+  showLinkPanel(url);
+}
+
+// 兜底面板：显示链接 + 一键复制（所有版本都能用）
+function showLinkPanel(url){
+  var old = document.getElementById('linkPanelMask');
+  if(old) try{ old.parentNode.removeChild(old); }catch(e){}
+  var mask = document.createElement('div');
+  mask.id = 'linkPanelMask';
+  mask.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.66);display:flex;align-items:center;justify-content:center;padding:20px';
+  mask.innerHTML =
+    '<div style="background:#fff;border-radius:18px;padding:20px 18px;max-width:346px;width:100%;color:#222">'+
+      '<div style="font-size:16px;font-weight:700;margin-bottom:6px">复制链接去浏览器下载</div>'+
+      '<div style="font-size:12.5px;color:#888;line-height:1.65;margin-bottom:10px">这个版本还不能直接跳转，复制下面的链接，粘贴到浏览器打开就能下载。</div>'+
+      '<div id="linkPanelUrl" style="font-size:11.5px;color:#4d6bfe;background:#f4f6ff;border-radius:10px;padding:10px;word-break:break-all;line-height:1.6;max-height:96px;overflow:auto">'+ esc(url) +'</div>'+
+      '<button id="linkPanelCopy" style="width:100%;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-top:12px">复制链接</button>'+
+      '<button id="linkPanelClose" style="width:100%;padding:11px;border:0;border-radius:12px;background:#f1f3f6;color:#666;font-size:14px;margin-top:8px">关闭</button>'+
+    '</div>';
+  document.body.appendChild(mask);
+  mask.querySelector('#linkPanelCopy').onclick = function(){
+    copyText(url);
+    this.textContent = '已复制，去浏览器粘贴';
+  };
+  mask.querySelector('#linkPanelClose').onclick = function(){
+    try{ mask.parentNode.removeChild(mask); }catch(e){}
+  };
 }
 
 function proxyGetText(url){
@@ -4944,6 +4968,20 @@ function updateSendIcon(){
   b.classList.toggle('send', !!has);
   b.innerHTML=has?ICON_ARROW:ICON_MIC;
 }
+
+// 看门狗：busy 卡住超过 3 分钟就强制复位，避免整个 App 发不出消息
+var _busyAt = 0, _busyTick = null;
+function busyWatchStart(){
+  _busyAt = Date.now();
+  if(_busyTick) return;
+  _busyTick = setInterval(function(){
+    if(busy && Date.now() - _busyAt > 180000){
+      try{ if(ac) ac.abort(); }catch(e){}
+      setBusy(false);
+      toast('上一条请求超时，已经恢复，可以重新发送');
+    }
+  }, 10000);
+}
 var _batt=null;
 (function(){
   try{
@@ -6114,10 +6152,11 @@ async function send(text, retryIndex, skipPush){
     c.msgs.push(ai);
   }
   c.ts=Date.now();
-  saveC(); renderConvs(); setBusy(true); renderChat(); updateHeadTitle(); autoScroll=true;
+  saveC(); renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
 
-  // 发送前：把要带的图片换成 file_id（省流量、省 token）
-  try{ await ensureImgFileIds(c); }catch(e){}
+  // 图片准备放后台跑，绝不让它挡住发消息。
+  // 以前这里 await，上传一卡整条消息就永远发不出去，连新对话都会被锁住。
+  try{ ensureImgFileIds(c); }catch(e){}
 
   var _searchCtx='';
   if(S.webSearch){
