@@ -105,7 +105,15 @@ jobs:
           echo "✅ AAR 校验通过（PK 头 + $SIZE 字节）"
           # 顺便确认里面有 sherpa 的类，避免版本下错
           unzip -l plugins/ds-native/android/libs/sherpa.aar | grep -c "classes.jar" || true
-          # 去掉插件里那条远程依赖（仓库解析走不通），改成引用本地 AAR
+          # 关键：AAR 要放两份
+          #   插件模块 libs → 编译 Java 时能看到 sherpa 的类
+          #   app 模块 libs → 打包时能被解析进来
+          # 只放插件那份的话，编译能过但打包会报 "Could not find :sherpa:."
+          mkdir -p android/app/libs
+          cp plugins/ds-native/android/libs/sherpa.aar android/app/libs/sherpa.aar
+          ls -lh android/app/libs/sherpa.aar
+
+          # 插件：去掉远程依赖，改成引用本地 AAR
           sed -i "/com.github.k2-fsa:sherpa-onnx/d" plugins/ds-native/android/build.gradle
           cat >> plugins/ds-native/android/build.gradle <<'EOF'
 
@@ -116,6 +124,15 @@ jobs:
           EOF
           echo "===== 插件 build.gradle 末尾 ====="
           tail -8 plugins/ds-native/android/build.gradle
+
+          # app：也要能找到同一份 AAR
+          cat >> android/app/build.gradle <<'EOF'
+
+          repositories { flatDir { dirs 'libs' } }
+          dependencies { implementation(name: 'sherpa', ext: 'aar') }
+          EOF
+          echo "===== app build.gradle 末尾 ====="
+          tail -4 android/app/build.gradle
 
       # Gradle 默认去 ~/.config/.android 找 debug 密钥（XDG 路径），
       # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
