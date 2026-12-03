@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 02:10",
+  "ver": "2026-12-04 02:20",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-04 02:20",
+      "notes": [
+        "给「要不要联网搜索」这一步加了超时，它卡住时不会再拖住整条消息"
+      ]
+    },
     {
       "ver": "2026-12-04 02:10",
       "notes": [
