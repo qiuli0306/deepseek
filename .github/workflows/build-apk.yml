@@ -157,6 +157,8 @@ jobs:
       # 找不到就自己造一个、又没权限 → validateSigningDebug 直接失败。
       # 这里两步兜住：把密钥也放一份到那个路径，并把签名配置显式写进工程。
       - name: Wire debug signing config
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -e
           KS="$HOME/.android/debug.keystore"
@@ -172,9 +174,10 @@ jobs:
           android.signingConfigs.debug.keyPassword = "android"
           android.buildTypes.debug.signingConfig = android.signingConfigs.debug
 
-          // ==== 版本号（必须高于线上 2.2 / versionCode 13，否则装不上）====
-          android.defaultConfig.versionCode = 30
-          android.defaultConfig.versionName = "3.0"
+          // ==== 版本号：跟着构建编号走，每个包都不一样 ====
+          // 以前固定 30 / "3.0"，所有包长得一样，没法判断用户装的是哪一版
+          android.defaultConfig.versionCode = 1000 + ${RUN_NUMBER}
+          android.defaultConfig.versionName = "3.0.${RUN_NUMBER}"
 
           // ==== 最低系统版本 ====
           // Capacitor 默认 22，但 ds-native 插件用了 23 的 API，
