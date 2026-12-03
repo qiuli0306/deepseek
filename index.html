@@ -5066,6 +5066,19 @@ function extractSearchQuery(raw){
 
 // 让模型判断「要不要搜、搜什么」，比正则抠原文准得多
 // 返回 {need:true, query:'...'} / {need:false} / null（判断失败，由调用方兜底）
+// 判定要不要联网：必须有超时，否则这一步卡住会让整条消息发不出去
+function withTimeout(promise, ms, fallback){
+  return new Promise(function(resolve){
+    var done = false;
+    var t = setTimeout(function(){ if(!done){ done = true; resolve(fallback); } }, ms);
+    Promise.resolve(promise).then(function(v){
+      if(done) return; done = true; clearTimeout(t); resolve(v);
+    }).catch(function(){
+      if(done) return; done = true; clearTimeout(t); resolve(fallback);
+    });
+  });
+}
+
 async function decideSearchQuery(text, c){
   var base = cleanAscii(S.baseUrl||'').replace(/\/+$/,'') || 'https://api.deepseek.com';
   var url = /\/v1$/.test(base) ? base + '/chat/completions' : base + '/v1/chat/completions';
@@ -6180,7 +6193,7 @@ async function send(text, retryIndex, skipPush){
         // 只有用户明确说「搜一下/查一下」才走上面的显式分支。
         _q = '';
       } else {
-        var _dec = await decideSearchQuery(_srcText, c);
+        var _dec = await withTimeout(decideSearchQuery(_srcText, c), 8000, null);
         if(_dec === null){
           // 判断失败：退回正则，只在明显需要时搜
           _q = extractSearchQuery(_srcText).slice(0, 120);
@@ -6192,7 +6205,7 @@ async function send(text, retryIndex, skipPush){
       }
 
       if(_q){
-        _searchCtx = await webSearch(_q);
+        _searchCtx = await withTimeout(webSearch(_q), 12000, '');
         if(_searchCtx){
           // 只在这一轮给约束，不改 system，缓存不受影响
           // 角色扮演场景：查到的资料只当背景，不要停下来讲解
