@@ -990,7 +990,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-03 23:54';
+var APP_VERSION='2026-12-04 00:27';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5431,6 +5431,14 @@ function buildMessagesCore(c, startAt){
   // 若已做过自动压缩，且请求起点在压缩点之前，用摘要顶替那一段。
   // 摘要一旦生成就不再改写，位置固定在 system 之后，前缀才稳得住。
   var _cc = c._compact;
+  // 压缩点比消息总数还大（删过消息 / 导入后条数变少）→ 这条压缩记录作废。
+  // 否则 startAt 会超过数组长度，最近的对话一条都发不出去，
+  // 模型只剩「前情提要」可用，表现就是从很早的剧情接着写。
+  if(_cc && _cc.summary && (_cc.from || 0) >= c.msgs.length){
+    try{ delete c._compact; }catch(e){ c._compact = null; }
+    _cc = null;
+    try{ saveC(c); }catch(e){}
+  }
   if(_cc && _cc.summary && startAt < (_cc.from || 0)){
     // 前情提要放进 system，不再伪造一条 assistant 回复。
     // 原来那句「（已了解前情，继续。）」是模型最后看到的一句话，
@@ -7103,7 +7111,7 @@ function openMsgMenu(idx, px, py){
     if(b.dataset.mact==='copy') copyText(m.content||'');
     if(b.dataset.mact==='edit'){ openEditBox(idx); }
     if(b.dataset.mact==='del'){
-      c.msgs.splice(idx,1); saveC(); renderChat();
+      c.msgs.splice(idx,1); fixCompactAfterDelete(c); saveC(); renderChat();
     }
   };
 }
@@ -7211,7 +7219,16 @@ function showConvInfo(){
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">AI 回复</span><span>'+a+' 条</span></div>'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">已截断</span><span>'+(trim? trim+' 条':'无')+'</span></div>'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">完整上下文</span><span>约 '+fmtNum(est)+' token</span></div>'+
-      (c._compact ? '<div style="display:flex;justify-content:space-between"><span style="color:#888">已自动压缩</span><span style="color:#1e8e3e">是（保留后 '+c._compact.from+' 条起）</span></div>' : '')+
+      (function(){
+        var cc = c._compact;
+        if(!cc) return '';
+        var f = (cc.from || 0);
+        var bad = f >= n;
+        return '<div style="display:flex;justify-content:space-between"><span style="color:#888">已自动压缩</span>'+
+          '<span style="color:'+(bad?'#d93025':'#1e8e3e')+'">'+
+          (bad ? ('记录异常（保留点 '+f+' 条，已超出总数）') : ('是（保留后 '+f+' 条起）'))+
+          '</span></div>';
+      })()+
     '</div>'+
     '<div style="font-size:11.5px;color:#999;line-height:1.7;margin-top:12px">如果「消息总数」远超你实际聊的条数，可能是导入或复制时数据重复了。</div>'+
     '<button id="ciOk" style="width:100%;margin-top:14px;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600">知道了</button>'+
@@ -7282,6 +7299,15 @@ function isRefusalText(t){
   return false;
 }
 
+// 删过消息之后，把压缩点修回有效范围，避免它超过总条数导致最近对话发不出去
+function fixCompactAfterDelete(c){
+  if(!c || !c._compact) return;
+  var n = (c.msgs || []).length;
+  if((c._compact.from || 0) > n){
+    c._compact.from = Math.max(0, n - 20);
+  }
+}
+
 function cleanRefusals(c){
   var hits = [];
   (c.msgs || []).forEach(function(m, i){
@@ -7321,7 +7347,8 @@ function cleanRefusals(c){
     if(!picked.length){ alert('没有选中任何一条'); return; }
     // 从后往前删，避免索引错位
     picked.sort(function(a,b){ return b-a; }).forEach(function(i){ c.msgs.splice(i, 1); });
-    c._trimDropped = 0;   // 重置截断锚点
+    c._trimDropped = 0;
+    fixCompactAfterDelete(c);   // 重置截断锚点
     saveC(c); saveListNow(); renderChat();
     try{ document.body.removeChild(mask); }catch(e){}
     toast('已删除 ' + picked.length + ' 条');
