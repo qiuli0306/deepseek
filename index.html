@@ -4975,7 +4975,7 @@ function busyWatchStart(){
   _busyAt = Date.now();
   if(_busyTick) return;
   _busyTick = setInterval(function(){
-    if(busy && Date.now() - _busyAt > 180000){
+    if(busy && Date.now() - _busyAt > 120000){
       try{ if(ac) ac.abort(); }catch(e){}
       setBusy(false);
       toast('上一条请求超时，已经恢复，可以重新发送');
@@ -6282,13 +6282,20 @@ async function send(text, retryIndex, skipPush){
     });
   }
   async function postChat(){
-    return apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
-      body:JSON.stringify(body), signal:ac.signal
-    });
+    // 首字节超时：60 秒内连响应头都没回，就当作卡住，主动中断
+    var _t = setTimeout(function(){
+      try{ if(ac) ac.abort(); }catch(e){}
+    }, 60000);
+    try{
+      return await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
+        body:JSON.stringify(body), signal:ac.signal
+      });
+    } finally { clearTimeout(_t); }
   }
   try{
+    try{ ai.pendingNote = '等待服务器响应…'; renderChat(); }catch(e){}
     var res=await postChat();
     // 附件 id 被拒（过期 / 服务商不支持 Files 接口）→ 换成本地文本重发一次，
     // 保证这次对话不会因为附件读不到而整条失败
@@ -6314,14 +6321,16 @@ async function send(text, retryIndex, skipPush){
     // 免得上游卡住时界面一直停在"三个点"。
     var _lastAt = Date.now();
     var _idleTimer = setInterval(function(){
-      if(ac && Date.now() - _lastAt > 90000){
+      if(ac && Date.now() - _lastAt > 45000){
         try{ ac.abort(); }catch(e){}
       }
     }, 5000);
     try{
+    var _firstChunk = true;
     while(true){
       var r=await reader.read(); if(r.done) break;
       _lastAt = Date.now();
+      if(_firstChunk){ _firstChunk = false; try{ ai.pendingNote=''; }catch(e){} }
       buf+=dec.decode(r.value,{stream:true});
       var idx;
       while((idx=buf.indexOf('\n'))>=0){
