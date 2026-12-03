@@ -9492,13 +9492,20 @@ function showV3Notice(){
   var KEY = 'ds30_notice_v1';
   var seen = false;
   try{ seen = !!localStorage.getItem(KEY); }catch(e){ seen = false; }
-  // 只在 App 里弹，网页版（含 iPhone）完全看不到
-  if(!(window.Capacitor || window.__proxyPort)) return;
-  // 已经装到带最新能力的包 → 说明已经更新过了，不再提醒
-  try{
-    var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
-    if(B && typeof B.saveToDownloads === 'function') return;
-  }catch(e){}
+
+  // 测试开关：地址后面加 ?v3=1 就强制弹（任何设备都弹，用来预览效果）
+  var force = /[?&]v3=1\b/.test(location.search || '');
+  if(force){ seen = false; try{ localStorage.removeItem(KEY); }catch(e){} }
+
+  if(!force){
+    // 只在 App 里弹，网页版（含 iPhone）完全看不到
+    if(!(window.Capacitor || window.__proxyPort)) return;
+    // 已经装到带最新能力的包 → 说明已经更新过了，不再提醒
+    try{
+      var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
+      if(B && typeof B.saveToDownloads === 'function') return;
+    }catch(e){}
+  }
 
   var mask = document.createElement('div');
   mask.id = 'v3Notice';
