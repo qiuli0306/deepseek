@@ -1011,7 +1011,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 02:20';
+var APP_VERSION='2026-12-04 02:25';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5574,13 +5574,7 @@ async function ensureImgFileIds(c){
     if(!m.images || !m.images.length) continue;
     if(!Array.isArray(m.imgFileIds)) m.imgFileIds = [];
     for(var k = 0; k < m.images.length; k++){
-      try{
-        var _ai = c.msgs[c.msgs.length-1];
-        if(_ai && _ai.role === 'assistant'){
-          _ai.pendingNote = '正在准备图片 ' + (k+1) + '/' + m.images.length + '…';
-          if(typeof renderChat === 'function') renderChat();
-        }
-      }catch(e){}
+
       if(m.imgFileIds[k]) continue;
       var src = m.images[k];
       if(typeof src !== 'string' || src.indexOf('data:image') !== 0) continue;
@@ -5684,7 +5678,7 @@ function buildMessagesCore(c, startAt){
           var parts=[];
           if(text) parts.push({type:'text',text:text});
           var _badImg = 0;
-          var _b64Left = 2;   // 退回 base64 时最多 2 张，避免请求体过大导致卡住
+
           keepImgs.forEach(function(src, _ix){
             // 优先用 file_id 引用（省流量省 token），拿不到才退回 base64
             var _fid = IMG_FILE_ID_ON ? ((m.imgFileIds && m.imgFileIds[_ix]) || '') : '';
@@ -5693,12 +5687,7 @@ function buildMessagesCore(c, startAt){
               return;
             }
             if(typeof src === 'string' && src.indexOf('data:image') === 0){
-              if(_b64Left > 0){
-                parts.push({type:'image_url',image_url:{url:src}});
-                _b64Left--;
-              } else {
-                _badImg++;
-              }
+              parts.push({type:'image_url',image_url:{url:src}});
             } else {
               _badImg++;
             }
@@ -6167,9 +6156,7 @@ async function send(text, retryIndex, skipPush){
   c.ts=Date.now();
   saveC(); renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
 
-  // 图片准备放后台跑，绝不让它挡住发消息。
-  // 以前这里 await，上传一卡整条消息就永远发不出去，连新对话都会被锁住。
-  try{ ensureImgFileIds(c); }catch(e){}
+
 
   var _searchCtx='';
   if(S.webSearch){

@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 02:20",
+  "ver": "2026-12-04 02:25",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-04 02:25",
+      "notes": [
+        "发图片恢复成原来的方式，不再有额外步骤，和以前一样直接发"
+      ]
+    },
     {
       "ver": "2026-12-04 02:20",
       "notes": [
