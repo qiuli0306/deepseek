@@ -77,6 +77,25 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
+      # 允许明文 HTTP：本地代理是 http://127.0.0.1，安卓 9+ 默认禁止明文会被直接拦掉
+      # （只影响连本机端口，外部请求仍然是 https）
+      - name: Allow cleartext for local proxy
+        run: |
+          set -e
+          M=android/app/src/main/AndroidManifest.xml
+          python3 - <<'PY3'
+          import re
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          if 'usesCleartextTraffic' not in s:
+              s = s.replace('<application', '<application\n        android:usesCleartextTraffic="true"', 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('已加入 usesCleartextTraffic')
+          else:
+              print('已存在，跳过')
+          PY3
+          grep -n "usesCleartextTraffic" $M | head -3
+
       # sherpa-onnx 的 AAR 必须放在「用到它的模块」里：
       # 用 sherpa 的 Java 代码在 ds-native 插件模块，所以 AAR 要进插件的 libs，
       # 放 app/libs 对插件编译没有帮助（依赖不会反向传递）。
