@@ -7925,13 +7925,21 @@ function subData(){
 
   '<div class="sec" style="padding-top:16px">导入</div>'+
   '<button class="btn" id="mImportLink">从分享链接导入单个对话</button>'+
-  '<div class="hint" style="margin:6px 2px 0">安卓 App：粘贴链接直接导入<br>苹果 / 网页版：要手动复制一次数据再粘贴</div>'+
+  '<div class="hint" style="margin:6px 2px 0">'+
+    '安卓 App：粘贴分享链接，点一下直接导入<br>'+
+    '苹果 / 网页版（苹果不允许网页自己去别的网站取数据）：<br>'+
+    '· 短对话：粘贴链接 → 生成数据地址 → 浏览器打开 → 全选复制 → 粘回来解析<br>'+
+    '· 长对话：浏览器打开那个地址 → 分享/存储为文件（.json 或网页）→ 回来用下面「导入备份文件」选它'+
+  '</div>'+
   '<div style="height:8px"></div>'+
   '<button class="btn" id="mImportFile">导入备份文件（.zip 或 .json）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">DeepSeek 官方导出的 zip、或本 App 导出的 json，都选这一个按钮。</div>'+
+  '<div class="hint" style="margin:6px 2px 0">认这些：DeepSeek 官方导出的 .zip、本 App 导出的 .json、以及保存下来的网页（.mht / .html）。</div>'+
   '<div style="height:8px"></div>'+
-  '<button class="btn" id="mImportZipUrl">从链接导入备份（仅安卓 App）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">粘贴 zip 的下载链接，App 直接下载后导入，不用先存到手机。</div>'+
+  '<button class="btn" id="mImportZipUrl">导入全部对话（粘链接）</button>'+
+  '<div class="hint" style="margin:6px 2px 0">'+
+    '链接从哪来：DeepSeek 官方 App → 设置 → 数据管理 → 导出所有历史对话<br>'+
+    '下载完会给你一个链接，复制那个链接粘到这里，App 会自己下载并导入（仅安卓 App）'+
+  '</div>'+
 
   '<div class="sec" style="padding-top:16px">维护</div>'+
   '<button class="btn" id="mShrinkImgs">压缩历史图片（解决发送失败）</button>'+
@@ -8223,6 +8231,21 @@ function exportConvJson(){
 
 // 统一的下发/落盘：能给文件就给文件，不行就复制
 function saveTextFile(text, filename, mime){
+  // 安卓 App：直接写到「下载」目录，用户能在文件管理里找到
+  var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
+  if(B && B.saveToDownloads){
+    try{
+      var b64 = btoa(unescape(encodeURIComponent(text)));
+      B.saveToDownloads({
+        name: filename,
+        data: b64,
+        mime: (mime || 'application/json')
+      }).then(function(r){
+        toast('已保存到「下载」目录：' + ((r && r.path) || filename));
+      }).catch(function(){ copyText(text); toast('保存没成功，已复制到剪贴板'); });
+      return;
+    }catch(e){}
+  }
   var inWebView = /wv\)/.test(navigator.userAgent);
   var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
               (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -8367,11 +8390,30 @@ async function importFromJsonFile(file){
 function pickAnyBackupFile(){
   var inp = document.createElement('input');
   inp.type = 'file';
-  inp.accept = '.zip,.json,application/zip,application/json';
+  inp.accept = '.zip,.json,.mht,.mhtml,.html,.htm,application/zip,application/json,text/html';
   inp.onchange = function(){
     var f = inp.files && inp.files[0];
     if(!f) return;
     var name = String(f.name || '').toLowerCase();
+    if(/\.(mht|mhtml|html|htm)$/.test(name)){
+      // 保存下来的网页：从里面挖出对话 JSON
+      var fr = new FileReader();
+      fr.onload = async function(){
+        try{
+          var got = extractJsonFromAny(String(fr.result || ''));
+          if(!got) throw new Error('这个网页里没找到对话数据');
+          var obj = (typeof got === 'string') ? JSON.parse(got) : got;
+          var bd = obj && obj.data && obj.data.biz_data;
+          if(!bd) throw new Error('网页里的数据不是分享对话');
+          var conv = await buildConvFromShareData(bd);
+          await finishImport(conv, function(){}, function(){});
+          renderConvs(); updateHeadTitle();
+          toast('导入完成');
+        }catch(e){ toast('导入没成功：' + ((e && e.message) || '')); }
+      };
+      fr.readAsText(f);
+      return;
+    }
     if(/\.zip$/.test(name)){
       importDeepSeekZip(f, function(t){ toast(t || '正在导入…'); }).then(function(){
         renderConvs(); updateHeadTitle();
