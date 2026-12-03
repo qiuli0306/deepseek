@@ -88,6 +88,23 @@ jobs:
             -o plugins/ds-native/android/libs/sherpa.aar \
             https://jitpack.io/com/github/k2-fsa/sherpa-onnx/sherpa-onnx/v1.13.5/sherpa-onnx-v1.13.5.aar
           ls -lh plugins/ds-native/android/libs/sherpa.aar
+          # 校验：下载到的必须是真的 AAR（zip 开头是 PK），不能是错误页/空文件
+          SIZE=$(stat -c%s plugins/ds-native/android/libs/sherpa.aar)
+          echo "大小: $SIZE 字节"
+          if [ "$SIZE" -lt 1000000 ]; then
+            echo "❌ 下载到的不是真正的 AAR（太小），前 200 字节："
+            head -c 200 plugins/ds-native/android/libs/sherpa.aar
+            exit 1
+          fi
+          MAGIC=$(head -c 2 plugins/ds-native/android/libs/sherpa.aar)
+          if [ "$MAGIC" != "PK" ]; then
+            echo "❌ 文件头不是 PK，说明下到的是网页或错误信息"
+            head -c 200 plugins/ds-native/android/libs/sherpa.aar
+            exit 1
+          fi
+          echo "✅ AAR 校验通过（PK 头 + $SIZE 字节）"
+          # 顺便确认里面有 sherpa 的类，避免版本下错
+          unzip -l plugins/ds-native/android/libs/sherpa.aar | grep -c "classes.jar" || true
           # 去掉插件里那条远程依赖（仓库解析走不通），改成引用本地 AAR
           sed -i "/com.github.k2-fsa:sherpa-onnx/d" plugins/ds-native/android/build.gradle
           cat >> plugins/ds-native/android/build.gradle <<'EOF'
@@ -221,6 +238,24 @@ jobs:
           echo "===== 环境 ====="
           java -version 2>&1 | head -3 || true
           echo "ANDROID_HOME=$ANDROID_HOME"
+
+      # 失败时把完整构建日志发到 Release，方便直接下载查看（不用再截图）
+      - name: 准备日志文件
+        if: failure()
+        run: |
+          touch /tmp/gradle.log
+          ls -lh /tmp/gradle.log
+
+      - name: 上传构建日志
+        if: failure()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: log-${{ github.run_number }}
+          name: 构建日志 ${{ github.run_number }}
+          body: "自动上传的构建日志，用于定位编译错误"
+          files: /tmp/gradle.log
+          make_latest: false
+          prerelease: true
 
       - name: Verify APK signature
         run: |
