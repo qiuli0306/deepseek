@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- 安全策略：只允许本页脚本，阻止外部脚本注入（防轻量劫持） -->
 <!-- 只放行 51.la 的统计脚本域名，其它外部脚本仍然禁止（防轻量劫持） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; object-src 'none'; base-uri 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http://127.0.0.1:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; object-src 'none'; base-uri 'self';">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="mobile-web-app-capable" content="yes">
@@ -3366,6 +3366,20 @@ function parseAnyTs(v){
   return isNaN(t2) ? 0 : t2;
 }
 
+// 通过本地代理抓取任意网址的文本。
+// 浏览器直接 fetch 会被对方 CORS 拦住，走 127.0.0.1 的本地代理就没这个限制。
+function proxyGetText(url){
+  return new Promise(function(resolve, reject){
+    var port = window.__proxyPort;
+    if(!port){ reject(new Error('这个版本还不支持一键抓取')); return; }
+    var target = 'http://127.0.0.1:' + port + '/proxy?target=' + encodeURIComponent(url);
+    fetch(target, { method:'GET' }).then(function(r){
+      if(!r.ok) throw new Error('抓取失败（HTTP ' + r.status + '）');
+      return r.text();
+    }).then(resolve).catch(function(e){ reject(e); });
+  });
+}
+
 // 从分享链接或 API 地址里提取 share_id
 function extractShareId(raw){
   var t = String(raw || '').trim();
@@ -3393,7 +3407,7 @@ function importFromShareLink(){
       // 第一步：粘贴链接
       '<div style="font-size:13px;font-weight:600;color:#333;margin-bottom:6px">① 粘贴分享链接</div>'+
       '<textarea id="shareUrlIn" placeholder="https://chat.deepseek.com/share/xxxxx" style="width:100%;height:64px;box-sizing:border-box;border:1px solid #e3e6ec;border-radius:10px;padding:9px;font-size:13px;line-height:1.5;resize:none;outline:none"></textarea>'+
-      '<button id="shareMake" style="width:100%;padding:11px;border:0;border-radius:11px;background:#eef1fb;color:#4d6bfe;font-size:14px;font-weight:600;margin-top:8px">生成数据地址</button>'+
+      '<button id="shareMake" style="width:100%;padding:11px;border:0;border-radius:11px;background:#eef1fb;color:#4d6bfe;font-size:14px;font-weight:600;margin-top:8px">'+((window.__proxyPort)?'一键导入':'生成数据地址')+'</button>'+
 
       // 第二步：打开地址
       '<div id="shareStep2" style="display:none;margin-top:14px">'+
@@ -3424,7 +3438,7 @@ function importFromShareLink(){
         '<button id="sharePickFile" style="width:100%;padding:11px;border:0;border-radius:11px;background:#eef7ee;color:#1e8e3e;font-size:13.5px;font-weight:600">选择文件导入（.mht / .html / .json）</button>'+
         '<div style="font-size:11px;color:#a0a5b0;line-height:1.7;margin-top:7px">长对话建议用这个。保存网页后的 .mht 文件通常在「文件管理 → 下载」里。</div>'+
         '<div style="font-size:11px;color:#a0a5b0;line-height:1.75;margin-top:12px;padding-top:11px;border-top:1px solid #f0f1f4">'+
-          '想在 App 里一键导入需要改底层代码，工程量大、风险高，暂时只能用上面浏览器的方式，请谅解。'+
+          '（装了新版 App 的话，上面那一步会直接抓取，不用走这里。）'+
         '</div>'+
       '</div>'+
 
@@ -3450,7 +3464,7 @@ function importFromShareLink(){
     msg.textContent = t || '';
   }
 
-  // ① 生成数据地址
+  // ① 生成数据地址 / 一键抓取
   mask.querySelector('#shareMake').onclick = function(){
     var raw = (mask.querySelector('#shareUrlIn').value || '').trim();
     if(!raw){ setMsg('请先粘贴分享链接'); return; }
@@ -3459,6 +3473,28 @@ function importFromShareLink(){
     curShareId = sid;
     var apiUrl = 'https://chat.deepseek.com/api/v0/share/content?share_id=' + curShareId;
     apiUrlEl.textContent = apiUrl;
+
+    // 装了带本地代理的新包：直接抓，用户不用再开浏览器
+    if(window.__proxyPort){
+      var btn = this;
+      btn.disabled = true;
+      btn.textContent = '正在抓取…';
+      setMsg('正在从 DeepSeek 读取这个分享…', true);
+      proxyGetText(apiUrl).then(function(txt){
+        btn.disabled = false;
+        btn.textContent = '一键导入';
+        doImport(txt);
+      }).catch(function(e){
+        btn.disabled = false;
+        btn.textContent = '重试抓取';
+        setMsg('没抓到：' + ((e && e.message) || '网络不通') + '\n可以试试下面的手动方式。');
+        apiBox.style.display = '';
+        step3.style.display = '';
+      });
+      return;
+    }
+
+    // 网页版没有代理，只能走原来的手动流程
     apiBox.style.display = '';
     step3.style.display = '';
     setMsg('', true);

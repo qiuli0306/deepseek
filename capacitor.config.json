@@ -8,6 +8,6 @@
     "errorPath": "app.html"
   },
   "android": {
-    "allowMixedContent": false
+    "allowMixedContent": true
   }
 }
