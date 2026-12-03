@@ -5598,7 +5598,7 @@ function needCompact(c){
   // 门槛按 token 算就够了，别再卡条数：
   // 角色扮演一条回复两三千 token，40 万 token 可能只有三十几条，
   // 卡 48 条会导致永远不自动压缩（用户只能手动点，而手动又容易卡）
-  if(!c || !c.msgs || c.msgs.length < 6) return false;
+  if(!c || !c.msgs || c.msgs.length < 12) return false;
   if(c._compacting) return false;
   var cc = c._compact;
   var from = (cc && typeof cc.from === 'number') ? cc.from : 0;
@@ -5627,8 +5627,11 @@ async function runCompact(c){
     if(sum + _t > target) break;
     sum += _t; cut = _i;
   }
-  // 尾部只留 6 条：留 24 条等于留了好几万 token，压完还是超阈值，白压
-  if(cut > total - 6) cut = total - 6;
+  // 尾部保留：至少 20 条原文。
+  // 之前只留 6 条，长对话一压，AI 就只剩摘要 + 最后几条，
+  // 会觉得剧情停在很久以前，于是接着旧的地方写（表现为"重复之前的内容"）。
+  var KEEP_MIN = 20;
+  if(total - KEEP_MIN > curFrom && cut > total - KEEP_MIN) cut = total - KEEP_MIN;
   if(cut <= curFrom){ window.__compactNoNeed = true; return false; }
 
   c._compacting = true;
@@ -7970,6 +7973,9 @@ function subData(){
     '<div class="sw '+(S.autoCompact!==false?'on':'')+'" data-toggle="autoCompact"><i></i></div></div>'+
   '<button class="btn" id="mCompactNow">立即压缩本对话</button>'+
   '<div class="hint" style="margin:6px 2px 0">把前面的剧情整理成前情提要，保留人物和关键事件。压缩后翻历史不受影响。</div>'+
+  '<div style="height:8px"></div>'+
+  '<button class="btn" id="mConvInfo">查看本对话用量</button>'+
+  '<div class="hint" style="margin:6px 2px 0">看这条对话占多少 token、有没有被自动压缩。</div>'+
   '<div style="height:8px"></div>'+
   '<button class="btn" id="mStorageInfo">存储使用情况</button>'+
   '<div class="hint" style="margin:6px 2px 0">看看 App 分到多少空间、用掉多少、还能不能用。</div>'+
