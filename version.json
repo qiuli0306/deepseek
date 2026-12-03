@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 02:25",
+  "ver": "2026-12-04 02:30",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-04 02:30",
+      "notes": [
+        "修好了发图片会一直转圈、连发送键都卡住的情况（这次找到真正原因了）"
+      ]
+    },
     {
       "ver": "2026-12-04 02:25",
       "notes": [
