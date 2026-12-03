@@ -9487,6 +9487,83 @@ function showAgeGate(onOk, onCancel){
   return isNew;
 }
 
+/* ---------- 3.0 上线提示：只在 App 里弹一次，10 秒后才能关 ---------- */
+function showV3Notice(){
+  var KEY = 'ds30_notice_v1';
+  var seen = false;
+  try{ seen = !!localStorage.getItem(KEY); }catch(e){ seen = false; }
+
+  // 测试开关：地址后面加 ?v3=1 就强制弹（任何设备都弹，用来预览效果）
+  var force = /[?&]v3=1\b/.test(location.search || '');
+  if(force){ seen = false; try{ localStorage.removeItem(KEY); }catch(e){} }
+
+  if(!force){
+    // 只在 App 里弹，网页版（含 iPhone）完全看不到
+    if(!(window.Capacitor || window.__proxyPort)) return;
+    // 已经装到带最新能力的包 → 说明已经更新过了，不再提醒
+    try{
+      var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
+      if(B && typeof B.saveToDownloads === 'function') return;
+    }catch(e){}
+  }
+
+  var mask = document.createElement('div');
+  mask.id = 'v3Notice';
+  mask.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(12,14,20,.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px';
+  mask.innerHTML =
+    '<div style="background:#fff;border-radius:20px;padding:24px 20px 18px;max-width:344px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.4)">'+
+      '<div style="font-size:34px;margin-bottom:6px">🐳</div>'+
+      '<div style="font-size:19px;font-weight:800;color:#111;letter-spacing:.3px">3.0 正式上线</div>'+
+      '<div style="font-size:12.5px;color:#8b8f98;margin-top:5px">建议更新到最新版，体验更稳</div>'+
+      '<div style="text-align:left;margin-top:18px;font-size:13.5px;line-height:1.95;color:#333">'+
+        '<div>· <b>数据存在手机里</b>：不再受浏览器空间限制，清缓存也不会掉</div>'+
+        '<div>· <b>导入导出更简单</b>：分享链接粘一下就导入，备份一键存到「下载」</div>'+
+        '<div>· <b>代理修复</b>：用中转接口的人不再被跨域拦住</div>'+
+      '</div>'+
+      '<div style="font-size:11.5px;color:#c77700;line-height:1.7;margin-top:12px">这次更新比较重要，建议更新，不更新后面每次打开都会提醒。</div>'+
+      '<button id="v3Go" style="width:100%;padding:13px;border:0;border-radius:13px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:700;margin-top:20px">去下载最新版</button>'+
+      '<button id="v3Later" disabled style="width:100%;padding:12px;border:0;border-radius:13px;background:#f1f3f6;color:#9aa0aa;font-size:14px;margin-top:9px">稍后（10）</button>'+
+    '</div>';
+
+  var done = false;
+  var close = function(){
+    if(done) return;
+    done = true;
+    try{ localStorage.setItem(KEY, '1'); }catch(e){}
+    try{ document.body.removeChild(mask); }catch(e){}
+  };
+  document.body.appendChild(mask);
+
+  var later = document.getElementById('v3Later');
+  if(seen){
+    // 已经看过一次：这次不强制，随时可关
+    later.disabled = false;
+    later.textContent = '稍后再说';
+    later.style.color = '#666';
+    later.onclick = close;
+  } else {
+    var left = 10;
+    var timer = setInterval(function(){
+      left--;
+      if(left <= 0){
+        clearInterval(timer);
+        later.disabled = false;
+        later.textContent = '稍后再说';
+        later.style.color = '#666';
+        later.onclick = close;
+        return;
+      }
+      later.textContent = '稍后（' + left + '）';
+    }, 1000);
+  }
+
+  document.getElementById('v3Go').onclick = function(){
+    close();
+    try{ window.open('https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk', '_blank'); }catch(e){}
+    toast('下载完成后直接覆盖安装');
+  };
+}
+
 (function bootStorage(){
   // 先申请持久化存储：配额更大，且不会被系统当作临时缓存清掉
   try{ requestPersistStorage(); }catch(e){}
@@ -9552,6 +9629,7 @@ function showAgeGate(onOk, onCancel){
                   .filter(function(c){ return Array.isArray(c.msgs); })
                   .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
         renderConvs(); renderChat(); updateHeadTitle();
+        try{ setTimeout(function(){ showV3Notice(); }, 900); }catch(e){}
         // 新装第一次打开：确认成年（沉浸模式本来就是默认开着的）；老用户不打扰
         try{
           if(!localStorage.getItem('dsclone_age_ok')){
