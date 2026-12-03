@@ -7924,23 +7924,42 @@ function subData(){
   '<button class="btn" id="mExportJson">导出本对话</button>'+
 
   '<div class="sec" style="padding-top:16px">导入</div>'+
-  '<button class="btn" id="mImportLink">从分享链接导入单个对话</button>'+
-  '<div class="hint" style="margin:6px 2px 0">'+
-    '安卓 App：粘贴分享链接，点一下直接导入<br>'+
-    '苹果 / 网页版（苹果不允许网页自己去别的网站取数据）：<br>'+
-    '· 短对话：粘贴链接 → 生成数据地址 → 浏览器打开 → 全选复制 → 粘回来解析<br>'+
-    '· 长对话：浏览器打开那个地址 → 分享/存储为文件（.json 或网页）→ 回来用下面「导入备份文件」选它'+
-  '</div>'+
-  '<div style="height:8px"></div>'+
-  '<button class="btn" id="mImportFile">导入备份文件（.zip 或 .json）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">认这些：DeepSeek 官方导出的 .zip、本 App 导出的 .json、以及保存下来的网页（.mht / .html）。</div>'+
-  '<div style="height:8px"></div>'+
-  '<button class="btn" id="mImportZipUrl">导入全部对话（粘链接）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">'+
-    '链接从哪来：DeepSeek 官方 App → 设置 → 数据管理 → 导出所有历史对话<br>'+
-    '下载完会给你一个链接，复制那个链接粘到这里，App 会自己下载并导入（仅安卓 App）'+
-  '</div>'+
-
+  // 按平台显示不同文案：苹果/网页版看不到「仅限安卓」，只看得到自己该怎么做
+  (function(){
+    var isApp = !!(window.__proxyPort || window.Capacitor);
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+                (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if(isApp){
+      // 安卓 App：一键
+      return '<button class="btn" id="mImportLink">从分享链接导入单个对话</button>'+
+        '<div class="hint" style="margin:6px 2px 0">粘贴 DeepSeek 的分享链接，点一下直接导入。</div>'+
+        '<div style="height:8px"></div>'+
+        '<button class="btn" id="mImportFile">导入备份文件（.zip 或 .json）</button>'+
+        '<div class="hint" style="margin:6px 2px 0">认这些：DeepSeek 官方导出的 .zip、本 App 导出的 .json、保存下来的网页（.mht / .html）。</div>'+
+        '<div style="height:8px"></div>'+
+        '<button class="btn" id="mImportZipUrl">导入全部对话（粘链接）</button>'+
+        '<div class="hint" style="margin:6px 2px 0">'+
+          '链接从哪来：DeepSeek 官方 App → 设置 → 数据管理 → 导出所有历史对话，复制那个下载链接粘到这里，App 会自己下载并导入。'+
+        '</div>';
+    }
+    // 苹果 / 网页版：都走「选文件」，不出现任何「仅限安卓」字样
+    return '<button class="btn" id="mImportLink">从分享链接导入单个对话</button>'+
+      '<div class="hint" style="margin:6px 2px 0">'+
+        '点进去粘贴分享链接，会给你一个数据地址：<br>'+
+        '· 短对话：浏览器打开，全选复制，粘回来<br>'+
+        '· 长对话：浏览器打开后存成文件，回来用下面「导入备份文件」选它'+
+      '</div>'+
+      '<div style="height:8px"></div>'+
+      '<button class="btn" id="mImportFile">导入备份文件（.zip / .json / 网页）</button>'+
+      '<div class="hint" style="margin:6px 2px 0">'+
+        'DeepSeek 官方导出的 .zip、本 App 导出的 .json、Safari 保存的网页，都选这个按钮。'+
+      '</div>'+
+      '<div style="height:8px"></div>'+
+      '<button class="btn" id="mImportZipUrl">导入全部对话（先下载 zip 再选它）</button>'+
+      '<div class="hint" style="margin:6px 2px 0">'+
+        'DeepSeek 官方 App → 设置 → 数据管理 → 导出所有历史对话，把 zip 下载到手机，再点这个按钮选那个文件。'+
+      '</div>';
+  })()+
   '<div class="sec" style="padding-top:16px">维护</div>'+
   '<button class="btn" id="mShrinkImgs">压缩历史图片（解决发送失败）</button>'+
   '<div class="hint" style="margin:6px 2px 0">把对话里过大的旧图片重新压缩。图片太多导致发不出去、或 token 消耗异常时可以点。</div>'+
@@ -8060,7 +8079,12 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='mExport'){ exportAll(); markBackupDone(); return; }
   if(e.target.id==='mImportLink'){ importFromShareLink(); return; }
   if(e.target.id==='mImportDS'){ pickDeepSeekBackup(); return; }
-  if(e.target.id==='mImportZipUrl'){ openZipUrlDialog(); return; }
+  if(e.target.id==='mImportZipUrl'){
+    // 没有本地代理（苹果/网页版）时，这个按钮的实际作用是「选已下载的 zip 文件」
+    if(window.__proxyPort) openZipUrlDialog();
+    else pickAnyBackupFile();
+    return;
+  }
   if(e.target.id==='mShrinkImgs'){ shrinkAllImages(); return; }
   if(e.target.id==='mDiag'){ runStorageDiag(); return; }
   if(e.target.id==='mClear'){
