@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-02 21:11",
+  "ver": "2026-12-03 13:43",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-03 13:43",
+      "notes": [
+        "双击顶部对话标题可以回到这段对话的最开头，方便回看第一条设定",
+        "往下翻看历史时，右下角会出现一个向下的按钮，点一下回到最新"
+      ]
+    },
     {
       "ver": "2026-12-02 21:11",
       "notes": [
