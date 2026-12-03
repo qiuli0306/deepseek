@@ -9493,9 +9493,15 @@ function showV3Notice(){
   var seen = false;
   try{ seen = !!localStorage.getItem(KEY); }catch(e){ seen = false; }
 
-  // 测试开关：地址后面加 ?v3=1 就强制弹（任何设备都弹，用来预览效果）
-  var force = /[?&]v3=1\b/.test(location.search || '');
-  if(force){ seen = false; try{ localStorage.removeItem(KEY); }catch(e){} }
+  // 测试开关：
+  //   ?v3=1 → 预览「第一次」（10 秒倒计时）
+  //   ?v3=2 → 预览「之后每次打开」（不强制，随时能关）
+  var _q = location.search || '';
+  var force = /[?&]v3=[12]\b/.test(_q);
+  if(force){
+    seen = /[?&]v3=2\b/.test(_q);          // v3=2 时当作已经看过
+    if(!seen){ try{ localStorage.removeItem(KEY); }catch(e){} }
+  }
 
   if(!force){
     // 只在 App 里弹，网页版（含 iPhone）完全看不到
@@ -9559,7 +9565,13 @@ function showV3Notice(){
 
   document.getElementById('v3Go').onclick = function(){
     close();
-    try{ window.open('https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk', '_blank'); }catch(e){}
+    // GitHub 直连在国内经常打不开，优先走加速镜像；镜像挂了再用原链
+    var GH = 'https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk';
+    var MIRROR = 'https://gh-proxy.com/' + GH;
+    try{ window.open(MIRROR, '_blank'); }catch(e){}
+    setTimeout(function(){
+      try{ window.location.href = GH; }catch(e){}
+    }, 1500);
     toast('下载完成后直接覆盖安装');
   };
 }
