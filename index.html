@@ -1011,7 +1011,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 02:00';
+var APP_VERSION='2026-12-04 02:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5510,7 +5510,7 @@ function dataURLtoBlob(dataURL){
 
 // 上传一张图，返回 file_id（失败返回 ''）
 // 图片转 file_id 总开关：上传已加超时 + 压图，卡住会自动回退 base64
-var IMG_FILE_ID_ON = true;
+var IMG_FILE_ID_ON = false;
 var _imgFileFail = {};   // 失败过的不要再重试，免得每条消息都卡一次
 
 async function uploadImageAsFile(dataURL){
