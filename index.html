@@ -990,7 +990,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 00:27';
+var APP_VERSION='2026-12-04 00:46';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5408,6 +5408,72 @@ function looksLikeRefusal(txt){
   return true;
 }
 
+// ===== 图片转 file_id =====
+// 实测：用 file_id 引用图片，一张图只消耗约 244 token，而 base64 要算 4 万 token；
+// 而且每轮不用重传几 MB 的图片数据（有人一天因此跑了 56 GB 流量）。
+var _imgFileCache = {};   // dataURL 哈希 → file_id
+
+function imgKeyOf(dataURL){
+  var s = String(dataURL || '');
+  var h = 5381;
+  for(var i = 0; i < s.length; i += 97){ h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; }
+  return 'i' + h + '_' + s.length;
+}
+
+function dataURLtoBlob(dataURL){
+  var arr = String(dataURL).split(',');
+  var mime = (arr[0].match(/:(.*?);/) || [,'image/jpeg'])[1];
+  var bin = atob(arr[1]);
+  var len = bin.length;
+  var u8 = new Uint8Array(len);
+  for(var i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+  return new Blob([u8], {type: mime});
+}
+
+// 上传一张图，返回 file_id（失败返回 ''）
+async function uploadImageAsFile(dataURL){
+  var k = imgKeyOf(dataURL);
+  if(_imgFileCache[k]) return _imgFileCache[k];
+  try{
+    var blob = dataURLtoBlob(dataURL);
+    if(blob.size > 8 * 1024 * 1024) return '';        // 太大的不传
+    var fd = new FormData();
+    fd.append('purpose', 'user_data');
+    fd.append('file', blob, 'img_' + Date.now() + '.jpg');
+    var res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/files', {
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + S.apiKey },
+      body: fd
+    });
+    if(!res.ok) return '';
+    var j = await res.json();
+    var id = (j && j.id) || '';
+    if(id) _imgFileCache[k] = id;
+    return id;
+  }catch(e){ return ''; }
+}
+
+// 发送前准备：把「这次要带的图片」都换成 file_id，并记到消息上
+async function ensureImgFileIds(c){
+  if(!c || !c.msgs) return;
+  var MAX_IMG_MSGS = 2, seen = 0;
+  for(var i = c.msgs.length - 1; i >= 0; i--){
+    var m = c.msgs[i];
+    if(!m.images || !m.images.length) continue;
+    seen++;
+    if(seen > MAX_IMG_MSGS) break;
+    if(!Array.isArray(m.imgFileIds)) m.imgFileIds = [];
+    for(var k = 0; k < m.images.length; k++){
+      if(m.imgFileIds[k]) continue;
+      var src = m.images[k];
+      if(typeof src !== 'string' || src.indexOf('data:image') !== 0) continue;
+      var fid = await uploadImageAsFile(src);
+      if(fid) m.imgFileIds[k] = fid;
+    }
+  }
+  try{ saveC(c); }catch(e){}
+}
+
 function buildMessagesCore(c, startAt){
   var arr=[];
   // 系统提示词：用户自定义优先，否则默认带「沉浸叙事」预设（可关）
@@ -5446,20 +5512,19 @@ function buildMessagesCore(c, startAt){
     arr.push({role:'system', content:'【前情提要】以下是这次对话之前的经过，请把它当作已经发生的事：\n\n' + _cc.summary});
     startAt = _cc.from || 0;
   }
-  // 图片策略：按「总 token 预算」携带，而不是按「最近 N 条」
-  // 原因：按条数会随着对话推进不断滑动，导致前缀反复变化、缓存全失效
-  var IMG_TOKEN_BUDGET = 250000;   // 给图片最多 25 万 token
-  var IMG_EST_COST = 40000;        // 一张图按 4 万 token 估
-  var MAX_IMG_B64 = 700 * 1024;
-  var _imgUsed = 0;
+  // 图片策略：只带「最近 2 条带图的消息」，更早的换成一行文字占位。
+  // 原因：每轮请求都要把上下文里的图片重新上传一遍，
+  // 6 张图 ≈ 3 MB × 上千轮 = 几十 GB 流量（有人一天跑了 56 GB）。
+  // 老图对当前剧情几乎没有作用，只留最近的就够了。
+  var MAX_IMG_MSGS = 2;
+  var _imgMsgSeen = 0;
   var _firstImgMsgIdx = c.msgs.length;   // 默认一张都不带
   for(var _ii = c.msgs.length - 1; _ii >= startAt; _ii--){
     var _im = c.msgs[_ii];
     if(!_im.images || !_im.images.length) continue;
-    var _cost = _im.images.length * IMG_EST_COST;
-    if(_imgUsed + _cost > IMG_TOKEN_BUDGET) break;   // 超预算就不再往前带
-    _imgUsed += _cost;
-    _firstImgMsgIdx = _ii;   // 记录最早能带的那条
+    _imgMsgSeen++;
+    if(_imgMsgSeen > MAX_IMG_MSGS) break;
+    _firstImgMsgIdx = _ii;
   }
 
   c.msgs.forEach(function(m, _mi){
@@ -5501,9 +5566,13 @@ function buildMessagesCore(c, startAt){
           var parts=[];
           if(text) parts.push({type:'text',text:text});
           var _badImg = 0;
-          keepImgs.forEach(function(src){
-            // 只发真正的图片数据；空串、ref: 占位、外链都会让接口报
-            // Unsupported image_url format，这里直接挡掉
+          keepImgs.forEach(function(src, _ix){
+            // 优先用 file_id 引用（省流量省 token），拿不到才退回 base64
+            var _fid = (m.imgFileIds && m.imgFileIds[_ix]) || '';
+            if(_fid){
+              parts.push({type:'file', file_id:_fid});
+              return;
+            }
             if(typeof src === 'string' && src.indexOf('data:image') === 0){
               parts.push({type:'image_url',image_url:{url:src}});
             } else {
@@ -5973,6 +6042,9 @@ async function send(text, retryIndex, skipPush){
   }
   c.ts=Date.now();
   saveC(); renderConvs(); setBusy(true); renderChat(); updateHeadTitle(); autoScroll=true;
+
+  // 发送前：把要带的图片换成 file_id（省流量、省 token）
+  try{ await ensureImgFileIds(c); }catch(e){}
 
   var _searchCtx='';
   if(S.webSearch){
