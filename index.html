@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 13:23';
+var APP_VERSION='2026-12-04 13:34';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3007,8 +3007,11 @@ async function migrateInBackground(budget){
   if(_bgMigRunning) return;
   if(!await dbInit()) return;
   if(localStorage.getItem('ds_db_mode') === '1') return;
+  // 续传：已搬过的记在 localStorage，按 id 跳过；
+  // 用户中途切走/杀掉也不会重头来，下次接着搬剩下的。
+  var _done = bgMigDoneIds();
   var todo = (convs || []).filter(function(c){
-    return c && c.id && !c._fromDb && bgMigDoneIds().indexOf(String(c.id)) < 0;
+    return c && c.id && !c._fromDb && _done.indexOf(String(c.id)) < 0;
   });
   if(!todo.length){
     // 没有要搬的（或都搬完了）→ 直接启用新存储
@@ -3048,6 +3051,7 @@ async function migrateInBackground(budget){
 
 // 把现有对话搬进数据库
 async function migrateToDb(){
+  // 一次搬完剩余（带大进度条），搬完自动启用新存储
   if(!await dbInit()){
     var cap = !!(window.Capacitor);
     var hasPlug = !!(window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsDb);
@@ -3059,8 +3063,13 @@ async function migrateToDb(){
     }
     return;
   }
-  var list = (convs || []).slice();
-  if(!list.length){ toast('现在没有可搬的对话'); return; }
+  var _done0 = bgMigDoneIds();
+  var list = (convs || []).filter(function(c){ return c && c.id && _done0.indexOf(String(c.id)) < 0; });
+  if(!list.length){
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    toast('已经是最新存储，无需再搬');
+    return;
+  }
   showMigrateBar(list.length);
   var okN = 0, failN = 0;
   for(var i = 0; i < list.length; i++){
@@ -8974,8 +8983,15 @@ function subData(){
   '<button class="btn" id="mCompactNow">立即压缩本对话</button>'+
   '<div class="hint" style="margin:6px 2px 0">把前面的剧情整理成前情提要，保留人物和关键事件。压缩后翻历史不受影响。</div>'+
   '<div style="height:8px"></div>'+
-  '<button class="btn" id="mDbMigrate">启用新存储（推荐，更稳）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">一条消息存一行，聊再多也不会卡。旧数据不会删，搬的时候有进度条。</div>'+
+  (function(){
+    var done = localStorage.getItem('ds_db_mode') === '1';
+    if(done) return '';
+    var migrated = [];
+    try{ migrated = JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){}
+    var left = (convs || []).filter(function(c){ return c && c.id && migrated.indexOf(String(c.id)) < 0; }).length;
+    return '<button class="btn" id="mDbMigrate">立即完成存储升级'+(left?('（剩 '+left+' 条）'):'')+'</button>'+
+      '<div class="hint" style="margin:6px 2px 0">会自动在后台搬，不搬也会继续用旧方式。这里点了就一次搬完，旧数据不删。</div>';
+  })()+
   '<div style="height:8px"></div>'+
   '<button class="btn" id="mConvInfo">查看本对话用量</button>'+
   '<div class="hint" style="margin:6px 2px 0">看这条对话占多少 token、有没有被自动压缩。</div>'+
@@ -10452,6 +10468,15 @@ try{
 setTimeout(function(){
   try{ migrateInBackground(15); }catch(e){}
 }, 6000);
+
+// 每次回到前台再接着搬一批：被切后台/杀掉也能从上次的地方继续（已搬的记在本地）
+try{
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'visible'){
+      setTimeout(function(){ try{ migrateInBackground(10); }catch(e){} }, 1500);
+    }
+  });
+}catch(e){}
 
 // 壁纸高度锁定
 try{

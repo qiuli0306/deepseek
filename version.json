@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 13:23",
+  "ver": "2026-12-04 13:34",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "3.0.88",
+  "apkVer": "3.0.90",
   "log": [
+    {
+      "ver": "2026-12-04 13:34",
+      "notes": [
+        "存储升级可以在后台慢慢搬，切走或关掉 App 后下次会接着搬，不会重来",
+        "「立即完成存储升级」只在还没搬完时出现，并显示还剩多少条"
+      ]
+    },
     {
       "ver": "2026-12-04 13:23",
       "notes": [
