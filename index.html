@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 19:16';
+var APP_VERSION='2026-12-04 19:55';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2180,6 +2180,42 @@ function saveCurOnly(){
 // 紧急快照：切后台/关页面前用 localStorage 同步兜底
 // 原因：IndexedDB 写入是异步的，页面卸载时可能来不及完成，导致最后几条消息丢失
 var EM_KEY = 'dsclone_emergency';
+// 同步落盘：localStorage 是同步 API，调用即写入。
+// Android 大退（从最近任务划掉/系统杀进程）不会触发 visibilitychange/pagehide，
+// 异步写盘来不及，所以每轮回复结束必须同步存一份。
+var _syncFlushLock = false;
+function syncFlush(reason){
+  if(_syncFlushLock) return;
+  _syncFlushLock = true;
+  try{
+    var c = cur();
+    if(c && c.id && c.msgs && c.msgs.length){
+      // 尽量存全量；实在太大就存尾部（并打标记，合并时按时间戳取舍）
+      var all = c.msgs;
+      var partial = false;
+      var probe = JSON.stringify({id:c.id, msgs:all});
+      if(probe.length > 3 * 1024 * 1024){
+        all = c.msgs.slice(-300); partial = true;
+      }
+      var slim = {
+        id:c.id, title:c.title||'', ts:c.ts||Date.now(),
+        msgs: all,
+        _compact: c._compact || null,
+        _trimDropped: c._trimDropped || 0,
+        __partial: partial
+      };
+      var json = JSON.stringify(slim);
+      if(json.length < 3 * 1024 * 1024){
+        localStorage.setItem(EM_KEY, json);
+        localStorage.setItem(EM_KEY + '_at', String(Date.now()));
+      }
+    }
+    // 列表也同步存一份（新对话没进列表的话，重进就看不到）
+    try{ localStorage.setItem(CK, JSON.stringify(convs.map(listMeta))); }catch(e){}
+  }catch(e){}
+  finally{ _syncFlushLock = false; }
+}
+
 function emergencySnapshot(){
   try{
     var c = cur();
@@ -2413,7 +2449,8 @@ function titleOf(c){ return (c&&c.title) ? c.title : (uiLang()==='zh'?'新对话
 /* ================= 顶栏标题 ================= */
 function updateHeadTitle(){
   var c=cur();
-  $('#headTitle').textContent = (c && c.msgs.length) ? c.title : '';
+  // msgs 可能是 undefined（正文还没按需加载），不能直接 .length
+  $('#headTitle').textContent = (c && c.msgs && c.msgs.length) ? c.title : '';
 }
 
 /* ---------- 长按 AI 消息 ---------- */
@@ -2802,7 +2839,9 @@ function renderConvs(reset){
   if(reset) window.__convLimit = 60;
   if(!convs.length){ box.innerHTML='<div class="empty-tip">'+t('empty')+'</div>'; updateMultiBar(); return; }
   var now=Date.now();
-  var list=convs.slice().sort(function(a,b){ return b.ts-a.ts; });
+  // 单条数据异常不能拖垮整个列表（否则会出现"只显示一条"）
+  var list=(convs||[]).filter(function(c){ return c && typeof c==='object' && c.id; })
+              .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
   if(searchQ){
     var q=searchQ.toLowerCase();
     list=list.filter(function(c){
@@ -3162,10 +3201,12 @@ function showLoadMask(title, sub){
   d.innerHTML = '<div style="width:26px;height:26px;border:3px solid rgba(77,107,254,.25);border-top-color:#4d6bfe;border-radius:50%;animation:dspin .8s linear infinite"></div>'+
     '<div id="loadMaskTxt" style="font-size:14px;color:#666">'+esc(title||'正在加载…')+'</div>'+
     (sub ? '<div style="font-size:12px;color:#aaa;max-width:70%;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(sub)+'</div>' : '');
+  // 点击遮罩可以直接关掉，避免"点哪都没反应"
+  d.onclick = function(){ hideLoadMask(); };
   document.body.appendChild(d);
-  // 保险：最多盖 12 秒，万一读取真的卡住也要让用户能操作
+  // 保险：最多盖 6 秒（之前 12 秒太长，用户会以为死机）
   clearTimeout(window.__loadMaskT);
-  window.__loadMaskT = setTimeout(function(){ hideLoadMask(); }, 12000);
+  window.__loadMaskT = setTimeout(function(){ hideLoadMask(); }, 6000);
 }
 function setLoadMask(txt){
   var el = document.getElementById('loadMaskTxt');
@@ -3232,7 +3273,7 @@ function icons(){
 function thinkHtml(m){
   if(!m.think) return '';
   if(!m.reasoning) return '';
-  var isLast = cur() && cur().msgs[cur().msgs.length-1]===m;
+  var isLast = cur() && cur().msgs && cur().msgs[cur().msgs.length-1]===m;
   var open = isLast && busy;
   var sec = m.thinkSec ? '（用时 '+m.thinkSec+' 秒）' : '';
   return '<details class="think"'+(open?' open':'')+'><summary>已深度思考'+sec+'</summary><div class="in">'+esc(m.reasoning)+'</div></details>';
@@ -3258,7 +3299,7 @@ function renderChat(){
   setTimeout(function(){ try{ hydrateImages(document.getElementById('msgs')||document); }catch(e){} }, 40);
   var c=cur(), msgs=$('#msgs'), welcome=$('#welcome');
   if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
-  if(!c||!c.msgs.length){
+  if(!c || !c.msgs || !c.msgs.length){
     welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle();
     // 标题在、正文读不出来：明确告诉用户，而不是让他看到"初始界面"发懵
     if(c && c.id && (c.title || '').trim()){
@@ -3441,7 +3482,7 @@ function renderChat(){
   }
   scrollBottom(true);
 }
-function isLastMsg(c,m){ return c.msgs[c.msgs.length-1]===m; }
+function isLastMsg(c,m){ return c && c.msgs && c.msgs[c.msgs.length-1]===m; }
 var autoScroll=true;
 function scrollBottom(force){
   var el=$('#scroll');
@@ -5734,13 +5775,33 @@ function updateSendIcon(){
   b.innerHTML=has?ICON_ARROW:ICON_MIC;
 }
 
+// 用户卡住时的自救：长按发送键 1 秒强行使 busy 复位
+function forceResetBusy(){
+  try{ if(ac) ac.abort(); }catch(e){}
+  busy=false; ac=null;
+  try{ if(_busyTick){ clearInterval(_busyTick); _busyTick=null; } }catch(e){}
+  try{ hideLoadMask(); }catch(e){}
+  try{ setBusy(false); }catch(e){}
+  try{ renderChat(); }catch(e){}
+  toast('已强制恢复，可以重新发送');
+  try{ window.__busyAt = 0; }catch(e){}
+}
+window.__forceResetBusy = forceResetBusy;
+
 // 看门狗：busy 卡住超过 3 分钟就强制复位，避免整个 App 发不出消息
 var _busyAt = 0, _busyTick = null;
 function busyWatchStart(){
   _busyAt = Date.now();
   if(_busyTick) return;
+  // 另外再加一个短时看门狗：20 秒还没任何输出就提示（不强制解锁，只是给个反馈）
   _busyTick = setInterval(function(){
-    if(busy && Date.now() - _busyAt > 120000){
+    if(!busy){ try{ clearInterval(_busyTick); _busyTick=null; }catch(e){} return; }
+    // 20 秒还没任何输出 → 提示一次（用户知道可以让它继续等或重发）
+    if(!window.__busyHinted && Date.now() - _busyAt > 20000){
+      window.__busyHinted = true;
+      try{ toast('还在等待服务器响应，可继续等或点停止后重发'); }catch(e){}
+    }
+    if(Date.now() - _busyAt > 120000){
       try{ if(ac) ac.abort(); }catch(e){}
       setBusy(false);
       toast('上一条请求超时，已经恢复，可以重新发送');
@@ -6371,16 +6432,10 @@ async function ensureImgFileIds(c){
   if(!c || !c.msgs) return;
   // 总时限：最多花 15 秒准备图片，超时就用 base64 照常发，绝不卡住对话
   var _t0 = Date.now();
-  // 只上传"这次要发送的图片"（最近 2 条带图消息 + 短对话时的设定图），
-  // 全量上传既慢又没必要
-  var MAXN = 2, seenN = 0, floorIdx = 0;
-  for(var i0 = c.msgs.length - 1; i0 >= 0; i0--){
-    if(c.msgs[i0].images && c.msgs[i0].images.length){
-      seenN++;
-      if(seenN >= MAXN){ floorIdx = i0; break; }
-    }
-  }
-  for(var i = c.msgs.length - 1; i >= floorIdx; i--){
+  // 每次最多补传 6 张（配合 3 秒上限），多轮之后所有图都会有 file_id。
+  // 一旦全部拿到 id，前缀就永久稳定，缓存能持续命中。
+  var _budget = 6;
+  for(var i = c.msgs.length - 1; i >= 0 && _budget > 0; i--){
     var m = c.msgs[i];
     if(!m.images || !m.images.length) continue;
     if(!Array.isArray(m.imgFileIds)) m.imgFileIds = [];
@@ -6391,7 +6446,7 @@ async function ensureImgFileIds(c){
       if(typeof src !== 'string' || src.indexOf('data:image') !== 0) continue;
       if(Date.now() - _t0 > 15000) return;
       var fid = await uploadImageAsFile(src);
-      if(fid) m.imgFileIds[k] = fid;
+      if(fid){ m.imgFileIds[k] = fid; _budget--; }
     }
   }
   try{
@@ -6448,25 +6503,13 @@ function buildMessagesCore(c, startAt){
   //   ① 流量几乎为 0（每轮只发几十字节的 id）
   //   ② AI 能看到所有发过的图，不会"忘图"
   //   ③ 规则唯一，前缀永远稳定，不会因为条数/位置变化而断缓存
-  // 只带最近 2 条带图消息（+ 短对话时最早的设定图）：
-  // 全量带图会让每轮上下文里塞几十万 token，费用翻百倍
-  var MAX_IMG_MSGS = 2;
-  var _imgMsgSeen = 0;
-  var _firstImgMsgIdx = c.msgs.length;
-  var _earliestImgIdx = -1;
-  if(c.msgs.length < 120){
-    for(var _ei = startAt; _ei < c.msgs.length; _ei++){
-      if(c.msgs[_ei].images && c.msgs[_ei].images.length){ _earliestImgIdx = _ei; break; }
-    }
-  }
-  for(var _ii = c.msgs.length - 1; _ii >= startAt; _ii--){
-    var _im = c.msgs[_ii];
-    if(!_im.images || !_im.images.length) continue;
-    _imgMsgSeen++;
-    if(_imgMsgSeen > MAX_IMG_MSGS) break;
-    _firstImgMsgIdx = _ii;
-  }
-  if(_earliestImgIdx >= 0 && _earliestImgIdx < _firstImgMsgIdx) _firstImgMsgIdx = _earliestImgIdx;
+  // ★ 图片规则必须"恒定"，否则前缀每轮都变 → 缓存永远 0 命中。
+  // 之前写的"只带最近 2 条"是滑动窗口，第 10 轮带 A/B、第 11 轮带 B/C，前缀全变。
+  // 现在：所有图片一律带上——
+  //   · 有 file_id 用 id（每张约 244 token，很便宜）
+  //   · 没有 file_id 就写成占位文字（内容固定，前缀仍然稳定）
+  // 绝不在"带哪些图"上做随对话推进而变化的取舍。
+  var _firstImgMsgIdx = startAt;   // 不做丢弃
   var MAX_IMG_B64 = 700 * 1024;   // 单张图片 base64 上限（超过就当占位，避免请求体过大）
 
   c.msgs.forEach(function(m, _mi){
@@ -6510,13 +6553,16 @@ function buildMessagesCore(c, startAt){
           var _badImg = 0;
 
           keepImgs.forEach(function(src, _ix){
-            // 优先用 file_id 引用（省流量省 token），拿不到才退回 base64
-            var _fid = IMG_FILE_ID_ON ? ((m.imgFileIds && m.imgFileIds[_ix]) || '') : '';
+            var _fid = (m.imgFileIds && m.imgFileIds[_ix]) || '';
             if(_fid){
               parts.push({type:'file', file_id:_fid});
               return;
             }
-            if(typeof src === 'string' && src.indexOf('data:image') === 0){
+            // 没有 file_id：
+            //  · 最后一条消息里的图（刚发的）用 base64，保证立刻能识别
+            //  · 更早的图用占位文字，内容固定 → 前缀稳定 → 缓存能命中
+            var isLatestMsg = (_mi === c.msgs.length - 1);
+            if(isLatestMsg && typeof src === 'string' && src.indexOf('data:image') === 0){
               parts.push({type:'image_url',image_url:{url:src}});
             } else {
               _badImg++;
@@ -6998,7 +7044,9 @@ async function send(text, retryIndex, skipPush){
     c.msgs.push(ai);
   }
   c.ts=Date.now();
-  saveC(); try{ saveListNow(); }catch(e){} renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
+  saveC(); try{ saveListNow(); }catch(e){}
+  try{ syncFlush('user-send'); }catch(e){}   // 用户这句话也要立刻落盘
+  renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
 
   // 图片转 file_id：最多等 3 秒（此时按钮已禁用，不会重复发送）。
   // 传完就用 id（省 160 倍 token），超时就用 base64 照常发。
@@ -7103,6 +7151,13 @@ async function send(text, retryIndex, skipPush){
 
   ac=new AbortController();
   var t0=Date.now(), paintLock=false;
+  // 流式途中每 8 秒同步存一次：长回复没收完就大退，也能保住已生成的内容
+  var _fl = 0, _flTimer = setInterval(function(){
+    if(!busy){ clearInterval(_flTimer); return; }
+    var now = Date.now();
+    if(now - _fl > 8000){ _fl = now; try{ syncFlush('stream'); }catch(e){} }
+  }, 2000);
+  try{ setTimeout(function(){ clearInterval(_flTimer); }, 600000); }catch(e){}
   function paint(){
     if(!busy) return;
     if(paintLock) return; paintLock=true;
@@ -7247,7 +7302,7 @@ async function send(text, retryIndex, skipPush){
       ai.content += (ai.content?'\n\n':'')+'请求失败：'+m;
     }
   }finally{
-    ac=null; setBusy(false);
+    ac=null; window.__busyHinted=false; setBusy(false);
     c.ts=Date.now();
     // 多版本收尾：把这次生成的内容存进 versions，并指向它
     if(_regenTarget && ai.content && ai.content !== t('stop')){
@@ -7258,7 +7313,9 @@ async function send(text, retryIndex, skipPush){
     }
     var doWaifu = S.waifu && S.chatStyle==='bubble' && ai.content && ai.content.indexOf('```')<0;
     if(doWaifu){ ai.segs=splitSentences(ai.content); ai.shown=1; }
-    saveC(); renderConvs(); updateHeadTitle();
+    saveC();
+    try{ syncFlush('turn-end'); }catch(e){}   // 大退也不丢：同步写一份
+    renderConvs(); updateHeadTitle();
     // 刚生成完的这条保持展开，免得正看着突然被折叠；
     // 重新打开对话时它会回到默认折叠状态（折叠状态只存在内存里）
     try{ setExpanded(c, c.msgs.length-1, true); }catch(e){}
@@ -8345,18 +8402,32 @@ $('#convs').addEventListener('click',function(e){
     renderConvs();
     showLoadMask('正在加载对话…', meta.title || '');
     (async function(){
+      var ok = false;
       try{
-        // 和旧的"尾部窗口"对齐（2000 条），避免切存储那一轮前缀变化导致连续不命中
         var WINDOW = 2000;
         var startAt0 = Math.max(0, (meta._dbn || 0) - WINDOW);
         var got = await dbGetMsgs(id, (meta._dbn || 0) - startAt0, startAt0);
-        meta.msgs = (got && got.msgs) ? got.msgs : [];
-        meta.__dbOffset = startAt0;
-        meta.__dbSaved = meta.msgs.length;
-      }catch(e){ meta.msgs = []; }
+        if(got && got.msgs && got.msgs.length){
+          meta.msgs = got.msgs;
+          meta.__dbOffset = startAt0;
+          meta.__dbSaved = meta.msgs.length;
+          ok = true;
+        }
+      }catch(e){}
+      // 新存储读不到 → 回退读本地文件（旧数据一直都在，只是没搬成功）
+      if(!ok){
+        try{
+          var recFb = await readConvRecord('conv_' + id);
+          if(recFb && recFb.msgs && recFb.msgs.length){
+            meta.msgs = recFb.msgs; ok = true;
+            meta._dbn = recFb.msgs.length;
+          }
+        }catch(e){}
+      }
+      if(!ok) meta.msgs = [];
       hideLoadMask();
-      renderChat(); renderConvs();
-      if(!meta.msgs.length) toast('这条对话没有内容');
+      try{ renderChat(); renderConvs(); }catch(e){}
+      if(!ok) toast('这条对话暂时读不出来，可到「存储诊断」找回');
     })();
     return;
   }
@@ -10972,7 +11043,18 @@ function showV3Notice(){
           var o=map[c.id];
           if(!o){ map[c.id]=c; return; }
           var cLen=(c.msgs||[]).length, oLen=(o.msgs||[]).length;
-          var keep = (cLen >= oLen) ? c : o;
+          // 按"最后一条消息的时间"判断谁更新：
+          // 大退时写的同步快照可能条数少但内容最新，按条数比会把它丢掉。
+          function lastTs(x){
+            var a=(x.msgs||[]);
+            for(var qi=a.length-1; qi>=0; qi--){ if(a[qi] && a[qi].ts) return a[qi].ts; }
+            return 0;
+          }
+          var cT=lastTs(c), oT=lastTs(o);
+          var keep;
+          if(cT > oT) keep = c;
+          else if(oT > cT) keep = o;
+          else keep = (cLen >= oLen) ? c : o;
           keep.pinned = !!(c.pinned || o.pinned);
           if(c.titleManual || o.titleManual) keep.titleManual = true;
           if(c.titleGen && !keep.titleGen) keep.titleGen = c.titleGen;
@@ -10980,8 +11062,10 @@ function showV3Notice(){
         }
         all.forEach(mergeConv);
         convs.forEach(mergeConv);
+        // 列表元数据（无 msgs）也要保留，不能因为还没有正文就过滤掉——
+        // 否则没加载过正文的对话会集体"消失"，只显示碰巧带 msgs 的那条
         convs = Object.keys(map).map(function(k){ return map[k]; })
-                  .filter(function(c){ return Array.isArray(c.msgs); })
+                  .filter(function(c){ return c && c.id; })
                   .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
         renderConvs(); renderChat(); updateHeadTitle();
         try{ setTimeout(function(){ showV3Notice(); }, 900); }catch(e){}
