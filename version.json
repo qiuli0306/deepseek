@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 15:33",
+  "ver": "2026-12-04 15:37",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.92",
   "log": [
+    {
+      "ver": "2026-12-04 15:37",
+      "notes": [
+        "数据管理里的「启用新存储」保留着，需要时点一下就会搬（带进度条，旧数据不删）",
+        "自动切换已暂停，避免更新后看不到聊天"
+      ]
+    },
     {
       "ver": "2026-12-04 15:33",
       "notes": [

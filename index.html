@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 15:33';
+var APP_VERSION='2026-12-04 15:37';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -7108,7 +7108,22 @@ async function send(text, retryIndex, skipPush){
     }
     }finally{ clearInterval(_idleTimer); }
     if(ai.reasoning) ai.thinkSec=Math.max(1,Math.round((Date.now()-t0)/1000));
-    if(!ai.content && !ai.reasoning) ai.content='…';
+    if(!ai.content && !ai.reasoning){
+      // 空回复：先悄悄重试一次（关掉深度思考，避免又空），失败再显示占位
+      if(!ai._retriedEmpty && !window.__emptyRetryLock){
+        ai._retriedEmpty = true;
+        window.__emptyRetryLock = true;
+        ai.content='…';
+        var _idx = c.msgs.indexOf(ai);
+        setTimeout(function(){
+          try{ toast('这次回复是空的，正在重试…'); send('', _idx, true); }
+          catch(e){}
+          finally{ setTimeout(function(){ window.__emptyRetryLock = false; }, 3000); }
+        }, 400);
+        return;
+      }
+      ai.content='…';
+    }
   }catch(err){
     if(err&&err.name==='AbortError'){ if(!ai.content) ai.content=t('stop'); }
     else{
@@ -9009,8 +9024,9 @@ function subData(){
     var migrated = [];
     try{ migrated = JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){}
     var left = (convs || []).filter(function(c){ return c && c.id && migrated.indexOf(String(c.id)) < 0; }).length;
-    return '<button class="btn" id="mDbMigrate">立即完成存储升级'+(left?('（剩 '+left+' 条）'):'')+'</button>'+
-      '<div class="hint" style="margin:6px 2px 0">会自动在后台搬，不搬也会继续用旧方式。这里点了就一次搬完，旧数据不删。</div>';
+    return '<button class="btn" id="mDbMigrate">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
+      '<div class="hint" style="margin:6px 2px 0">点一下会把现有对话搬到新存储（一条消息存一行），搬的过程中有进度条。'+
+      '旧数据不会被删，不点也能正常用。</div>';
   })()+
   '<div style="height:8px"></div>'+
   '<button class="btn" id="mConvInfo">查看本对话用量</button>'+
@@ -10484,19 +10500,9 @@ try{
   localStorage.setItem('ds_legacy_read_at_ok', '1');
 }catch(e){}
 
-// 启动 6 秒后开始在后台静默升级存储（每次最多搬 15 条，搬不完下次继续）
-setTimeout(function(){
-  try{ migrateInBackground(15); }catch(e){}
-}, 6000);
-
-// 每次回到前台再接着搬一批：被切后台/杀掉也能从上次的地方继续（已搬的记在本地）
-try{
-  document.addEventListener('visibilitychange', function(){
-    if(document.visibilityState === 'visible'){
-      setTimeout(function(){ try{ migrateInBackground(10); }catch(e){} }, 1500);
-    }
-  });
-}catch(e){}
+// 自动迁移暂时停用（出现过"更新后聊天不见"的反馈）。
+// 现在只保留数据管理里的「立即完成存储升级」，由用户主动触发，风险可控。
+// 恢复前需要先验证：迁移过程中列表不丢、退出重进仍能看到全部对话。
 
 // 壁纸高度锁定
 try{
