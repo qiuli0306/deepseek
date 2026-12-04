@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 22:20",
+  "ver": "2026-12-04 23:09",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-04 23:09",
+      "notes": [
+        "对话恢复一个字一个字往外蹦，不再卡一下蹦一大段",
+        "长对话生成时也不会停顿，全程顺畅"
+      ]
+    },
     {
       "ver": "2026-12-04 22:20",
       "notes": [

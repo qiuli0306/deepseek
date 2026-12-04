@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 22:20';
+var APP_VERSION='2026-12-04 23:09';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2190,13 +2190,18 @@ function syncFlush(reason){
   try{
     var c = cur();
     if(c && c.id && c.msgs && c.msgs.length){
-      // 尽量存全量；实在太大就存尾部（并打标记，合并时按时间戳取舍）
+      // 尽量存全量；太大就存尾部（用字符数粗略估计，绝不全量 JSON.stringify——
+      // 长对话 stringify 会阻塞主线程，正是流式输出卡顿的元凶）
       var all = c.msgs;
       var partial = false;
-      var probe = JSON.stringify({id:c.id, msgs:all});
-      if(probe.length > 3 * 1024 * 1024){
-        all = c.msgs.slice(-300); partial = true;
+      var _lenEst = 0, _cutAt = 0;
+      for(var _si = c.msgs.length - 1; _si >= 0; _si--){
+        _lenEst += ((c.msgs[_si].content || '').length + (c.msgs[_si].reasoning || '').length);
+        if(_lenEst > 2 * 1024 * 1024 && c.msgs.length - _si > 600){
+          _cutAt = _si + 1; partial = true; break;
+        }
       }
+      if(partial) all = c.msgs.slice(_cutAt);
       var slim = {
         id:c.id, title:c.title||'', ts:c.ts||Date.now(),
         msgs: all,
@@ -7171,13 +7176,6 @@ async function send(text, retryIndex, skipPush){
 
   ac=new AbortController();
   var t0=Date.now(), paintLock=false;
-  // 流式途中每 8 秒同步存一次：长回复没收完就大退，也能保住已生成的内容
-  var _fl = 0, _flTimer = setInterval(function(){
-    if(!busy){ clearInterval(_flTimer); return; }
-    var now = Date.now();
-    if(now - _fl > 8000){ _fl = now; try{ syncFlush('stream'); }catch(e){} }
-  }, 2000);
-  try{ setTimeout(function(){ clearInterval(_flTimer); }, 600000); }catch(e){}
   function paint(){
     if(!busy) return;
     if(paintLock) return; paintLock=true;
@@ -7202,11 +7200,9 @@ async function send(text, retryIndex, skipPush){
         }
       }
       scrollBottom();
-      // 生成过程中每 2 秒落一次盘，防止切走丢内容
-      if(Date.now() - (window.__lastAutoSave||0) > 2000){
-        window.__lastAutoSave = Date.now();
-        try{ saveCurOnly(); }catch(e){}
-      }
+      // 流式期间不在这里写盘：saveConvRecord 会全量序列化消息，
+      // 长对话时每 2 秒一次会把主线程卡住，正好造成「停一下蹦一大段」。
+      // 落盘交给 turn-end 的 saveC + syncFlush，以及切后台的 visibilitychange。
     });
   }
   async function postChat(){
