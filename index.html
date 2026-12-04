@@ -1004,7 +1004,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 11:19';
+var APP_VERSION='2026-12-04 11:36';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1242,6 +1242,23 @@ async function saveConvRecord(c){
   if(!c) return false;
   var base = 'conv_' + (c.id || 'cur');
   var ms = c.msgs || [];
+
+  // 只载入了尾部时（__tailFrom>0），绝不能把内存里的这段当全部写回去，
+  // 否则前面的几万条会被截掉——就是"长对话新聊的几句也不见了"的原因。
+  // 做法：只把「本次新产生的消息」追加到增量文件，原记录不动。
+  if((c.__tailFrom || 0) > 0){
+    var saved = (c.__savedCount == null) ? c.msgs.length : c.__savedCount;
+    if(c.msgs.length > saved){
+      var addMsgs = c.msgs.slice(saved);
+      var seq = Date.now();
+      try{
+        await idbSet(base + '#d' + seq, addMsgs);
+        c.__savedCount = c.msgs.length;
+      }catch(e){ return false; }
+    }
+    try{ markSaveOk(); }catch(e){}
+    return true;
+  }
   // ① 图片外置：同一张图只写一次（按内容哈希去重）
   var puts = [];
   for(var i = 0; i < ms.length; i++){
@@ -1384,6 +1401,16 @@ async function readConvRecord(key, onProgress){
       // 分片全空：只保留空结果，交给「存储诊断」处理，绝不在这里读旧库
       obj.msgs = all; delete obj.__chunks;
     } else {
+      // 追加型增量（部分载入时只把新增的消息单独存成 conv_x#d*）
+      try{
+        var dk = await fsKeys().catch(function(){ return []; });
+        var dkeys = dk.filter(function(k2){ return String(k2).indexOf(key + '#d') === 0; }).sort();
+        for(var di = 0; di < dkeys.length; di++){
+          var dm = null;
+          try{ dm = await idbGet(dkeys[di]); }catch(e){}
+          if(Array.isArray(dm) && dm.length) all = all.concat(dm);
+        }
+      }catch(e){}
       obj.msgs = all;
       delete obj.__chunks;
     }
@@ -1391,6 +1418,7 @@ async function readConvRecord(key, onProgress){
     _chunkCount[key] = 0;
   }
   await unpackConv(obj);
+  try{ if((obj.__tailFrom || 0) > 0) obj.__savedCount = (obj.msgs || []).length; }catch(e){}
   return obj;
 }
 
@@ -1474,6 +1502,40 @@ async function fsDel(key){
     return true;
   }catch(e){ return false; }
 }
+// 列表为空（或明显少于实际文件）时，从对话文件反推列表，把画面救回来。
+// 场景：列表文件写失败/丢了，但对话文件都还在 —— 用户会以为"数据全没了"。
+async function rebuildListFromFiles(){
+  if(!_fsMode || !_fsApi) return 0;
+  try{
+    var keys = await fsKeys();
+    var convKeys = keys.filter(function(k){
+      return String(k).indexOf('conv_') === 0 && String(k).indexOf('#') < 0;
+    });
+    if(!convKeys.length) return 0;
+    var have = {};
+    (convs || []).forEach(function(c){ if(c && c.id) have[c.id] = 1; });
+    var added = 0;
+    for(var i = 0; i < convKeys.length; i++){
+      var id = String(convKeys[i]).slice(5);
+      if(have[id]) continue;
+      try{
+        var head = await fsRead('conv_' + id);
+        if(head && head.id){
+          convs.push({ id:head.id, title:head.title || '(无标题)', ts:head.ts || 0,
+                       pinned:head.pinned || false });
+          added++;
+        }
+      }catch(e){}
+      if(i % 20 === 19) await new Promise(function(r){ setTimeout(r, 0); });
+    }
+    if(added){
+      try{ saveListNow(); }catch(e){}
+      renderConvs();
+    }
+    return added;
+  }catch(e){ return 0; }
+}
+
 async function fsKeys(){
   var F = _fsApi, out = [];
   try{
@@ -1925,6 +1987,14 @@ function scheduleListSave(){
 }
 function saveListNow(){
   if(!_loaded) return;
+  // 保护：内存里一条都没有、但存储里本来有 → 不写空列表（会把所有对话"藏起来"）
+  try{
+    if(!convs.length && window.__hadConvs){
+      if(typeof toast === 'function') toast('列表暂时是空的，先不覆盖原有记录');
+      return;
+    }
+    if(convs.length) window.__hadConvs = true;
+  }catch(e){}
   try{
     idbSet('convs', convs.map(listMeta)).catch(function(err){
       if(!warnSaveFailed(err)) toast('保存失败：'+errName(err));
@@ -9987,6 +10057,13 @@ try{
   window.addEventListener('pagehide', flushAllSaves);
   window.addEventListener('beforeunload', flushAllSaves);
 }catch(e){}
+
+// 启动后自愈：列表空或明显偏少 → 从对话文件反推
+setTimeout(function(){
+  try{
+    if(_fsMode && (!convs.length)) { rebuildListFromFiles().then(function(n){ if(n) toast('已从本机恢复 ' + n + ' 条对话'); }); }
+  }catch(e){}
+}, 1500);
 
 setTimeout(function(){ checkUpdate(false); }, 2500);
 
