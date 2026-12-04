@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 08:08",
+  "ver": "2026-12-04 08:11",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-04 08:11",
+      "notes": [
+        "修好了部分手机更新后看不到历史对话的情况，会自动把对话找回来",
+        "打开时如果发现旧数据，会自己搬回来并提示找回了多少条"
+      ]
+    },
     {
       "ver": "2026-12-04 08:08",
       "notes": [

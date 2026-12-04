@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 08:08';
+var APP_VERSION='2026-12-04 08:11';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1146,11 +1146,14 @@ function rawGet(key){
 }
 function rawAllKeys(){
   return idbOpenDB().then(function(db){
-    return new Promise(function(res){
+    return new Promise(function(res, rej){
       var tx = db.transaction('kv','readonly');
       var rq = tx.objectStore('kv').getAllKeys();
       rq.onsuccess = function(){ res(rq.result||[]); };
-      rq.onerror = function(){ res([]); };
+      // 读不出来就报错，绝不能当成"这条对话不存在"——
+      // 之前这里返回空数组，导致部分机型被误判成新用户，历史对话全部看不见
+      rq.onerror = function(){ rej(new Error('idb-read')); };
+      tx.onabort = function(){ rej(new Error('idb-abort')); };
     });
   });
 }
@@ -1520,7 +1523,34 @@ async function initStorageBackend(){
   if(!_fsApi){ _fsMode = false; return { mode:'idb' }; }
   var done = false;
   try{ done = await fsMigrated(); }catch(e){}
-  if(done){ _fsMode = true; return { mode:'fs', migrated:true }; }
+  if(done){
+    _fsMode = true;
+    // 自愈：文件模式下一旦发现"一条对话都没有"，回头查旧库。
+    // 有就强制重搬一遍——之前误判成新用户的机型，靠这一步把历史对话找回来。
+    try{
+      var has = false;
+      try{
+        var meta0 = await fsRead('convs');
+        has = !!(meta0 && Object.keys(meta0 || {}).length);
+      }catch(e){}
+      if(!has){
+        var oldKeys = null;
+        try{ oldKeys = await rawAllKeys(); }catch(e){ oldKeys = null; }
+        if(oldKeys){
+          var oldConvs = oldKeys.filter(function(k){
+            var s2 = String(k);
+            return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
+          });
+          if(oldConvs.length){
+            window.__rescued = oldConvs.length;
+            var rr = await migrateLegacyToFs();
+            if(rr && rr.ok) window.__rescuedOk = true;
+          }
+        }
+      }
+    }catch(e){}
+    return { mode:'fs', migrated:true };
+  }
 
   if(!isPrimaryOrigin()){
     // 走的是兜底页（连不上主站时）：数据目录照用，但绝不写死搬家标记，
@@ -1529,8 +1559,13 @@ async function initStorageBackend(){
     window.__needMigrateHint = true;
     return { mode:'fs', offline:true };
   }
-  var legacy = [];
-  try{ legacy = await rawAllKeys(); }catch(e){}
+  var legacy = null;
+  try{ legacy = await rawAllKeys(); }catch(e){ legacy = null; }
+  if(legacy === null){
+    // 旧库读不出来：宁可继续用 IndexedDB，也不要当成新用户把数据藏起来
+    _fsMode = false;
+    return { mode:'idb', readFailed:true };
+  }
   var legacyConvs = legacy.filter(function(k){
     var s2 = String(k);
     return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
@@ -9824,6 +9859,11 @@ function showV3Notice(){
           _storeState.idb = '浏览器存储';
         }
       }catch(e){ _fsMode = false; }
+      if(window.__rescuedOk){
+        setTimeout(function(){ toast('已找回 ' + window.__rescued + ' 条历史对话'); }, 1500);
+      }else if(window.__rescued){
+        setTimeout(function(){ toast('发现 ' + window.__rescued + ' 条历史对话，可在「存储诊断」找回'); }, 1500);
+      }
 
       // 全量扫描恢复：把库里所有可能的对话都捞出来
       var keys = await idbAllKeys().catch(function(){ return []; });
