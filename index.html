@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 13:02';
+var APP_VERSION='2026-12-04 13:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1840,9 +1840,12 @@ async function initStorageBackend(){
     return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
   });
   if(!legacyConvs.length){
-    // 全新用户：直接开文件存储，不用搬
+    // 全新用户：直接开文件存储，同时直接启用数据库（新对话一出生就进新存储）
     _fsMode = true;
     await fsMarkMigrated({ convs:0, failed:0, src:'fresh' });
+    try{
+      if(await dbInit()){ localStorage.setItem('ds_db_mode', '1'); }
+    }catch(e){}
     return { mode:'fs', fresh:true };
   }
   try{
@@ -2968,6 +2971,79 @@ function setMigrateProgress(done, total, label){
 function hideMigrateBar(){
   var d = document.getElementById('migMask');
   if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
+// ===== 后台静默迁移：新存储自动启用，不打扰用户 =====
+var _bgMigRunning = false;
+
+function bgMigDoneIds(){
+  try{ return JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){ return []; }
+}
+function bgMigMark(id){
+  try{
+    var a = bgMigDoneIds();
+    if(a.indexOf(id) < 0){ a.push(id); if(a.length > 2000) a = a.slice(-2000); localStorage.setItem('ds_db_migrated', JSON.stringify(a)); }
+  }catch(e){}
+}
+
+// 顶部细进度条（不挡操作）
+function bgBar(show, pct, text){
+  var el = document.getElementById('bgMigBar');
+  if(!show){ if(el) try{ el.parentNode.removeChild(el); }catch(e){} return; }
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'bgMigBar';
+    el.style.cssText = 'position:fixed;left:0;right:0;top:0;height:2px;z-index:99996;background:transparent';
+    el.innerHTML = '<div id="bgMigFill" style="height:100%;width:0%;background:#4d6bfe;transition:width .3s"></div>';
+    document.body.appendChild(el);
+  }
+  var f = document.getElementById('bgMigFill');
+  if(f) f.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  if(text){ try{ console.log('[migrate]', text); }catch(e){} }
+}
+
+// 每次启动最多搬 N 条，搬不完下次继续（可续传）
+async function migrateInBackground(budget){
+  if(_bgMigRunning) return;
+  if(!await dbInit()) return;
+  if(localStorage.getItem('ds_db_mode') === '1') return;
+  var todo = (convs || []).filter(function(c){
+    return c && c.id && !c._fromDb && bgMigDoneIds().indexOf(String(c.id)) < 0;
+  });
+  if(!todo.length){
+    // 没有要搬的（或都搬完了）→ 直接启用新存储
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    return;
+  }
+  _bgMigRunning = true;
+  var limit = Math.min(todo.length, budget || 15);
+  for(var i = 0; i < limit; i++){
+    var meta = todo[i];
+    bgBar(true, Math.round(i * 100 / limit));
+    try{
+      var rec = await readConvRecord('conv_' + meta.id);
+      if(rec && rec.msgs && rec.msgs.length){
+        await dbPutConv({ id:rec.id, title:rec.title || meta.title || '', ts:rec.ts || meta.ts || 0,
+                          pinned:!!rec.pinned, extra:'' });
+        await dbAppendMsgs(rec, 0);
+      }
+      bgMigMark(meta.id);
+    }catch(e){ bgMigMark(meta.id); }
+    // 让出主线程，避免界面卡顿
+    await new Promise(function(r){ setTimeout(r, 30); });
+  }
+  var left = (convs || []).filter(function(c){
+    return c && c.id && !c._fromDb && bgMigDoneIds().indexOf(String(c.id)) < 0;
+  }).length;
+  bgBar(left ? true : false, 100);
+  if(!left){
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    bgBar(false);
+    toast('已自动升级存储方式，之后聊天更稳');
+  }else{
+    setTimeout(function(){ bgBar(false); }, 1500);
+  }
+  _bgMigRunning = false;
 }
 
 // 把现有对话搬进数据库
@@ -10357,6 +10433,11 @@ try{
   }
   localStorage.setItem('ds_legacy_read_at_ok', '1');
 }catch(e){}
+
+// 启动 6 秒后开始在后台静默升级存储（每次最多搬 15 条，搬不完下次继续）
+setTimeout(function(){
+  try{ migrateInBackground(15); }catch(e){}
+}, 6000);
 
 // 壁纸高度锁定
 try{

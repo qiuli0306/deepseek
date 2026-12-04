@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 13:02",
+  "ver": "2026-12-04 13:10",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "3.0.87",
+  "apkVer": "3.0.88",
   "log": [
+    {
+      "ver": "2026-12-04 13:10",
+      "notes": [
+        "存储自动升级：打开 App 后会在后台把对话慢慢搬到新存储，搬完提示一次，旧数据一直保留",
+        "新装或新对话直接使用新存储，不用手动点"
+      ]
+    },
     {
       "ver": "2026-12-04 13:02",
       "notes": [
