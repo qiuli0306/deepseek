@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 08:11';
+var APP_VERSION='2026-12-04 08:24';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1528,23 +1528,38 @@ async function initStorageBackend(){
     // 自愈：文件模式下一旦发现"一条对话都没有"，回头查旧库。
     // 有就强制重搬一遍——之前误判成新用户的机型，靠这一步把历史对话找回来。
     try{
-      var has = false;
-      try{
-        var meta0 = await fsRead('convs');
-        has = !!(meta0 && Object.keys(meta0 || {}).length);
-      }catch(e){}
-      if(!has){
-        var oldKeys = null;
-        try{ oldKeys = await rawAllKeys(); }catch(e){ oldKeys = null; }
-        if(oldKeys){
-          var oldConvs = oldKeys.filter(function(k){
-            var s2 = String(k);
-            return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
+      // 对比两边：旧库里有、文件里没有 → 说明搬家不完整，逐条补搬
+      var oldKeys = null;
+      try{ oldKeys = await rawAllKeys(); }catch(e){ oldKeys = null; }
+      if(oldKeys){
+        var oldConvs = oldKeys.filter(function(k){
+          var s2 = String(k);
+          return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
+        });
+        if(oldConvs.length){
+          var meta0 = {};
+          try{ meta0 = await fsRead('convs') || {}; }catch(e){ meta0 = {}; }
+          var missing = oldConvs.filter(function(k){
+            var id = String(k).slice(5);
+            return !meta0[id];
           });
-          if(oldConvs.length){
-            window.__rescued = oldConvs.length;
-            var rr = await migrateLegacyToFs();
-            if(rr && rr.ok) window.__rescuedOk = true;
+          if(missing.length){
+            window.__rescued = missing.length;
+            var okAll = true;
+            for(var mi = 0; mi < missing.length; mi++){
+              try{
+                var objM = await readLegacyConvFull(missing[mi]);
+                if(objM && objM.msgs) await saveConvRecord(objM);
+                else okAll = false;
+              }catch(e){ okAll = false; }
+            }
+            window.__rescuedOk = okAll;
+            // 合并列表元数据，标记为已搬
+            try{
+              var lm = await fsRead('convs') || {};
+              for(var mk in meta0){ if(!lm[mk]) lm[mk] = meta0[mk]; }
+              await fsWrite('convs', lm);
+            }catch(e){}
           }
         }
       }

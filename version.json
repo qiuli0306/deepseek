@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 08:11",
+  "ver": "2026-12-04 08:24",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "",
+  "apkVer": "3.0.66",
   "log": [
+    {
+      "ver": "2026-12-04 08:24",
+      "notes": [
+        "找回历史对话改成逐条比对，搬漏的会自动补回来",
+        "安装包还是旧版的话，检查更新里会提示重新安装（不影响网页功能）"
+      ]
+    },
     {
       "ver": "2026-12-04 08:11",
       "notes": [
