@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 12:04",
+  "ver": "2026-12-04 12:06",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "3.0.66",
+  "apkVer": "3.0.81",
   "log": [
+    {
+      "ver": "2026-12-04 12:06",
+      "notes": [
+        "「启用新存储」在旧安装包里会提示需要更新安装包，装新包后就能用"
+      ]
+    },
     {
       "ver": "2026-12-04 12:04",
       "notes": [

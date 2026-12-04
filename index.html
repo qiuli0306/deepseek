@@ -1004,7 +1004,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 12:04';
+var APP_VERSION='2026-12-04 12:06';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2968,7 +2968,17 @@ function hideMigrateBar(){
 
 // 把现有对话搬进数据库
 async function migrateToDb(){
-  if(!await dbInit()){ toast('这台设备还不支持新的存储方式'); return; }
+  if(!await dbInit()){
+    var cap = !!(window.Capacitor);
+    var hasPlug = !!(window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsDb);
+    if(cap && !hasPlug){
+      var v = window.__apkVer || '旧版';
+      toast('需要安装新版安装包才能用（当前 ' + v + '），装完再点这里');
+    } else {
+      toast('当前是网页版，装 App 后才能用这个功能');
+    }
+    return;
+  }
   var list = (convs || []).slice();
   if(!list.length){ toast('现在没有可搬的对话'); return; }
   showMigrateBar(list.length);
