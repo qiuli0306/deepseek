@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 10:02';
+var APP_VERSION='2026-12-04 10:06';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1283,22 +1283,32 @@ async function saveConvRecord(c){
 }
 
 async function unpackConv(c){
+  // 不再在这里把图片全部读成 base64：
+  // 一条几百张图的剧情对话会把内存撑爆，表现为"点进去就闪退"。
+  // 图片保持 ref:<hash> 占位，等真正渲染到那张图时再按需读出来。
   if(!c || !c.msgs) return c;
   for(var i = 0; i < c.msgs.length; i++){
-    var im = c.msgs[i].images || [];
-    if(!im.length) continue;
-    var out = [];
-    for(var j = 0; j < im.length; j++){
-      var v = im[j];
-      if(typeof v === 'string' && v.indexOf('ref:') === 0){
-        var got = null;
-        try{ got = await idbGet('img:' + v.slice(4)); }catch(e){}
-        if(got) out.push(got);
-      } else if(v){ out.push(v); }
+    var im = c.msgs[i].images;
+    if(im && im.length){
+      // 去掉空位，保留 ref: 占位
+      c.msgs[i].images = im.filter(function(v){ return !!v; });
     }
-    c.msgs[i].images = out;
   }
   return c;
+}
+
+// 按需读取一张图片（ref:hash → dataURL）
+var _imgMem = {};
+async function resolveImg(src){
+  if(!src) return '';
+  if(src.indexOf('ref:') !== 0) return src;
+  var h = src.slice(4);
+  if(_imgMem[h]) return _imgMem[h];
+  try{
+    var got = await idbGet('img:' + h);
+    if(got){ _imgMem[h] = got; return got; }
+  }catch(e){}
+  return '';
 }
 
 async function readConvRecord(key){
@@ -2622,6 +2632,26 @@ function avImg(kind){
 }
 
 /* ================= 消息渲染 ================= */
+// 渲染完成后，把占位的图片一个个读出来填上（可视区内才读，省内存）
+function hydrateImages(root){
+  try{
+    var nodes = (root || document).querySelectorAll('img[data-ref]');
+    if(!nodes.length) return;
+    var i = 0;
+    function next(){
+      if(i >= nodes.length) return;
+      var el = nodes[i++];
+      if(el.dataset.done) { next(); return; }
+      el.dataset.done = '1';
+      resolveImg('ref:' + el.dataset.ref).then(function(d){
+        if(d){ el.src = d; el.classList.remove('imgload'); }
+        setTimeout(next, 0);
+      }).catch(function(){ setTimeout(next, 0); });
+    }
+    next();
+  }catch(e){}
+}
+
 function imgsHtml(list){
   if(!list||!list.length) return '';
   var key = 'imgs' + Math.random().toString(36).slice(2,9);
@@ -2629,7 +2659,9 @@ function imgsHtml(list){
   else window.__imgSets = {};
   window.__imgSets[key] = list.slice();
   return '<div class="imgs">'+list.map(function(src,i){
-    return '<img src="'+src+'" data-view="'+key+'" data-vi="'+i+'" alt="">';
+    var isRef = (typeof src === 'string' && src.indexOf('ref:') === 0);
+    return '<img '+(isRef ? 'data-ref="'+src.slice(4)+'" src=""' : 'src="'+src+'"')+
+           ' data-view="'+key+'" data-vi="'+i+'" alt=""'+(isRef?' class="imgload"':'')+'>';
   }).join('')+'</div>';
 }
 function filesHtml(list){
@@ -2680,6 +2712,7 @@ var CHAT_PAGE = 30;
 var FOLD_CHARS = 4000;
 function renderChat(){
   setTimeout(function(){ try{ renderMath(document.getElementById('msgs')); }catch(e){} }, 30);
+  setTimeout(function(){ try{ hydrateImages(document.getElementById('msgs')||document); }catch(e){} }, 40);
   var c=cur(), msgs=$('#msgs'), welcome=$('#welcome');
   if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
   if(!c||!c.msgs.length){ welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle(); return; }

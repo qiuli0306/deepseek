@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 10:02",
+  "ver": "2026-12-04 10:06",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.66",
   "log": [
+    {
+      "ver": "2026-12-04 10:06",
+      "notes": [
+        "修好了点开对话就闪退的情况：图片改成打开时按需加载，不再一次全塞进内存"
+      ]
+    },
     {
       "ver": "2026-12-04 10:02",
       "notes": [
