@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 23:09';
+var APP_VERSION='2026-12-04 23:23';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -7070,17 +7070,13 @@ async function send(text, retryIndex, skipPush){
   }
   c.ts=Date.now();
   saveC(); try{ saveListNow(); }catch(e){}
-  try{ syncFlush('user-send'); }catch(e){}   // 用户这句话也要立刻落盘
+  // 用户这句话的同步落盘放到 600ms 后（不阻塞发送），避免长对话把按钮卡住
+  try{ setTimeout(function(){ syncFlush('user-send'); }, 600); }catch(e){}
   renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
 
-  // 图片转 file_id：最多等 3 秒（此时按钮已禁用，不会重复发送）。
-  // 传完就用 id（省 160 倍 token），超时就用 base64 照常发。
-  try{
-    await Promise.race([
-      ensureImgFileIds(c).catch(function(){}),
-      new Promise(function(r){ setTimeout(r, 3000); })
-    ]);
-  }catch(e){}
+  // 图片转 file_id 放后台做，绝不阻塞发请求。
+  // 第一张图这一轮可能赶不上（用 base64），下一轮就有 id 了，省 token 不受影响。
+  try{ ensureImgFileIds(c).catch(function(){}); }catch(e){}
 
 
 

@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 23:09",
+  "ver": "2026-12-04 23:23",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-04 23:23",
+      "notes": [
+        "发消息不再先卡几秒：同步落盘和图片转换都挪到后台，点发送后立刻出三个点、立刻开始生成",
+        "对话恢复一个字一个字往外蹦"
+      ]
+    },
     {
       "ver": "2026-12-04 23:09",
       "notes": [
