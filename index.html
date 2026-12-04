@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 15:37';
+var APP_VERSION='2026-12-04 15:41';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3031,7 +3031,7 @@ async function migrateInBackground(budget){
         await dbAppendMsgs(rec, 0);
       }
       bgMigMark(meta.id);
-    }catch(e){ bgMigMark(meta.id); }
+    }catch(e){ /* 失败不标记，下次还会再试 */ }
     // 让出主线程，避免界面卡顿
     await new Promise(function(r){ setTimeout(r, 30); });
   }
@@ -5012,6 +5012,10 @@ async function runStorageDiag(){
     html += '当前显示的：<b>' + convs.length + '</b> 个<br>';
     html += '浏览器旧库里的对话：<b style="color:' + (legacyIds.length? '#1e8e3e':'#888') + '">' + legacyIds.length + '</b> 个';
     if(skippedBig) html += '<br>超大对话（本次未扫描）：<b style="color:#d93025">' + skippedBig + '</b> 个';
+    try{
+      var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
+      if(emptyDb) html += '<br>新存储里为空的对话：<b style="color:#d93025">' + emptyDb + '</b> 个（会自动补回来）';
+    }catch(e){}
     html += '</div>';
 
     if(missing.length > 0){
@@ -10479,6 +10483,35 @@ try{
   window.addEventListener('pagehide', flushAllSaves);
   window.addEventListener('beforeunload', flushAllSaves);
 }catch(e){}
+
+// 启动自愈：数据库里显示 0 条的对话，回旧存储读一次补进去
+// （之前迁移时"读失败也标记已搬"，导致这些对话点开是空的）
+async function repairEmptyDbConvs(){
+  if(!DB_ON) return 0;
+  var targets = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; });
+  if(!targets.length) return 0;
+  var fixed = 0;
+  for(var i = 0; i < targets.length; i++){
+    var meta = targets[i];
+    try{
+      var rec = await readConvRecord('conv_' + meta.id);
+      if(rec && rec.msgs && rec.msgs.length){
+        await dbPutConv({ id:rec.id, title:rec.title || meta.title || '', ts:rec.ts || meta.ts || 0, pinned:!!rec.pinned, extra:'' });
+        await dbAppendMsgs(rec, 0);
+        meta._dbn = rec.msgs.length;
+        fixed++;
+      }
+    }catch(e){}
+    if(i % 5 === 4) await new Promise(function(r){ setTimeout(r, 0); });
+  }
+  if(fixed){ try{ renderConvs(); }catch(e){} }
+  return fixed;
+}
+
+// 启动后自愈：先把"库里为空但本地有"的对话补回去
+setTimeout(function(){
+  try{ repairEmptyDbConvs().then(function(n){ if(n) toast('已修复 ' + n + ' 条对话'); }); }catch(e){}
+}, 3000);
 
 // 启动后自愈：列表空或明显偏少 → 从对话文件反推
 setTimeout(function(){

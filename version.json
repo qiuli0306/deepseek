@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 15:37",
+  "ver": "2026-12-04 15:41",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.92",
   "log": [
+    {
+      "ver": "2026-12-04 15:41",
+      "notes": [
+        "启动时会自动把「新存储里是空的、但本地还有」的对话补回来，并提示补了几条"
+      ]
+    },
     {
       "ver": "2026-12-04 15:37",
       "notes": [
