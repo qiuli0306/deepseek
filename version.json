@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 12:06",
+  "ver": "2026-12-04 12:10",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.81",
   "log": [
+    {
+      "ver": "2026-12-04 12:10",
+      "notes": [
+        "修好了中转 API 用不了的情况：发请求前会先确保本地代理就绪，中转地址少写 /v1 也会自动补上"
+      ]
+    },
     {
       "ver": "2026-12-04 12:06",
       "notes": [

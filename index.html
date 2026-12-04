@@ -1004,7 +1004,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 12:06';
+var APP_VERSION='2026-12-04 12:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5802,6 +5802,16 @@ function cleanAscii(str){
     .trim();
 }
 
+// 拼接口地址：中转站有的给 https://xxx.com，有的给 https://xxx.com/v1
+// 统一补成 .../v1/chat/completions，避免用户少写 /v1 就 404
+function apiUrl(path){
+  var base = String(S.baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+  if(!/\/v\d+$/.test(base) && !/\/(chat|completions)\b/.test(base)){
+    base += '/v1';
+  }
+  return base + path;
+}
+
 function apiFetch(url, opts){
   // 统一清理请求头里的非法字符，避免 fetch 直接抛错
   if(opts && opts.headers){
@@ -5817,30 +5827,38 @@ function apiFetch(url, opts){
     opts = o0;
   }
   var port = window.__proxyPort;
-  var needProxy = port
-    && !/^https?:\/\/api\.deepseek\.com/i.test(url)
-    && !/^http:\/\/127\.0\.0\.1/i.test(url);
-  if(!needProxy) return fetch(url, opts);
+  // 官方域名 / 本地地址：直连
+  var isOfficial = /^https?:\/\/api\.deepseek\.com/i.test(url);
+  var isLocal = /^http:\/\/127\.0\.0\.1/i.test(url);
+  if(isOfficial || isLocal) return fetch(url, opts);
 
-  var o = {};
-  for(var k in opts){ if(Object.prototype.hasOwnProperty.call(opts,k)) o[k] = opts[k]; }
+  // 第三方（中转）地址：必须走本地代理，否则被 CORS 拦住。
+  // 关键：不能只用"当前拿到的 port"，端口可能在请求发出时还没就绪——
+  // 之前就是这里退化成直连，导致中转突然用不了。现在先确保端口。
+  return Promise.resolve(port || ensureProxyPort()).then(function(p){
+    var pp = port || p;
+    if(!pp){ return fetch(url, opts); }
 
-  var src = opts && opts.headers ? opts.headers : {};
-  var h = {};
-  var auth = null;
-  for(var hk in src){
-    if(!Object.prototype.hasOwnProperty.call(src,hk)) continue;
-    if(hk.toLowerCase()==='authorization'){ auth = src[hk]; }
-    else { h[hk] = src[hk]; }
-  }
-  if(auth) h['X-Target-Auth'] = auth;
-  o.headers = h;
+    var o = {};
+    for(var k in opts){ if(Object.prototype.hasOwnProperty.call(opts,k)) o[k] = opts[k]; }
 
-  return fetch('http://127.0.0.1:'+port+'/proxy?target='+encodeURIComponent(url), o)
-    .catch(function(){
-      // 代理层失败（网络/端口异常）→ 回退直连，保证能聊
-      return fetch(url, opts);
-    });
+    var src = opts && opts.headers ? opts.headers : {};
+    var h = {};
+    var auth = null;
+    for(var hk in src){
+      if(!Object.prototype.hasOwnProperty.call(src,hk)) continue;
+      if(hk.toLowerCase()==='authorization'){ auth = src[hk]; }
+      else { h[hk] = src[hk]; }
+    }
+    if(auth) h['X-Target-Auth'] = auth;
+    o.headers = h;
+
+    return fetch('http://127.0.0.1:'+pp+'/proxy?target='+encodeURIComponent(url), o)
+      .catch(function(){
+        // 代理层失败（网络/端口异常）→ 回退直连
+        return fetch(url, opts);
+      });
+  });
 }
 
 async function testApiKey(){
@@ -6143,7 +6161,7 @@ async function uploadImageAsFile(dataURL){
     if(ac) timer = setTimeout(function(){ try{ ac.abort(); }catch(e){} }, 12000);
     var res;
     try{
-      res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/files', {
+      res = await apiFetch(apiUrl('/files'), {
         method: 'POST',
         headers: { 'Authorization': 'Bearer ' + S.apiKey },
         body: fd,
@@ -6459,7 +6477,7 @@ async function runCompact(c){
     if(_cAbort){ _cTimer = setTimeout(function(){ try{ _cAbort.abort(); }catch(e){} }, 120000); }
     var res;
     try{
-      res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/chat/completions', {
+      res = await apiFetch(apiUrl('/chat/completions'), {
         method:'POST',
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
         body: JSON.stringify(body),
@@ -6651,7 +6669,7 @@ async function autoTitle(c){
     max_tokens: 256
   };
   try{
-    var res = await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+    var res = await apiFetch(apiUrl('/chat/completions'),{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
       body: JSON.stringify(body)
@@ -6894,7 +6912,7 @@ async function send(text, retryIndex, skipPush){
       try{ if(ac) ac.abort(); }catch(e){}
     }, 30000);
     try{
-      return await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+      return await apiFetch(apiUrl('/chat/completions'),{
         method:'POST',
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
         body:JSON.stringify(body), signal:ac.signal
