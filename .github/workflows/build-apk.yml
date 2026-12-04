@@ -79,25 +79,29 @@ jobs:
 
       # 允许明文 HTTP：本地代理是 http://127.0.0.1，安卓 9+ 默认禁止明文会被直接拦掉
       # （只影响连本机端口，外部请求仍然是 https）
-      - name: Make status bar transparent (wallpaper full screen)
+      - name: Transparent system bars (2.2 parity)
         run: |
           set -e
           F=android/app/src/main/res/values/styles.xml
           python3 - <<'PY3'
-          import os,re
+          import os
           p='android/app/src/main/res/values/styles.xml'
           if not os.path.exists(p):
               print('styles.xml 不存在，跳过'); raise SystemExit(0)
           s=open(p,encoding='utf-8').read()
-          # 主题里写死：状态栏透明 + 浅色图标，避免运行期被主题色盖回去
-          if 'windowDrawsSystemBarBackgrounds' not in s:
-              s=s.replace('</style>', '    <item name="android:windowDrawsSystemBarBackgrounds">true</item>\n        <item name="android:statusBarColor">@android:color/transparent</item>\n        <item name="android:navigationBarColor">@android:color/transparent</item>\n        <item name="android:windowLightStatusBar">true</item>\n    </style>',1)
+          items=('        <item name="android:windowDrawsSystemBarBackgrounds">true</item>\n'
+                 '        <item name="android:statusBarColor">@android:color/transparent</item>\n'
+                 '        <item name="android:navigationBarColor">@android:color/transparent</item>\n'
+                 '        <item name="android:windowLightStatusBar">true</item>\n'
+                 '        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n')
+          if 'statusBarColor' not in s:
+              s=s.replace('</style>', items + '    </style>', 1)
               open(p,'w',encoding='utf-8').write(s)
-              print('已写入透明状态栏主题')
+              print('已写入（对齐 2.2）')
           else:
-              print('主题已是透明状态栏')
+              print('已有系统栏配置')
           PY3
-          grep -n "statusBarColor\|windowLightStatusBar" $F || true
+          grep -n "statusBarColor\|windowLightStatusBar\|CutoutMode" $F || true
 
       - name: Allow cleartext for local proxy
         run: |
