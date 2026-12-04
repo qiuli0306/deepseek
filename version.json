@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 13:34",
+  "ver": "2026-12-04 14:30",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.90",
   "log": [
+    {
+      "ver": "2026-12-04 14:30",
+      "notes": [
+        "修好了最新那条对话时不时从列表消失的情况：打开时会把数据库里的对话一起列出来"
+      ]
+    },
     {
       "ver": "2026-12-04 13:34",
       "notes": [

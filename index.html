@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 13:34';
+var APP_VERSION='2026-12-04 14:30';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -6825,7 +6825,11 @@ async function send(text, retryIndex, skipPush){
   if(!c){
     c={id:newConvId(),title:'',msgs:[],ts:Date.now()};
     convs.unshift(c); curId=c.id; isNew=true;
-    if(DB_ON && localStorage.getItem('ds_db_mode') === '1'){ c._fromDb = true; c.__dbSaved = 0; dbPutConv(c).catch(function(){}); }
+    if(DB_ON && localStorage.getItem('ds_db_mode') === '1'){
+      c._fromDb = true; c.__dbSaved = 0;
+      dbPutConv(c).catch(function(){});
+      try{ setTimeout(function(){ saveListNow(); }, 60); }catch(e){}   // 立刻登记到列表，别等防抖
+    }
   }
 
   var _regenTarget = null;
@@ -10745,7 +10749,9 @@ function showV3Notice(){
       // 已启用新存储：列表以数据库为准，再和旧的合并不是覆盖
       try{
         await dbInit();
-        if(DB_ON && localStorage.getItem('ds_db_mode') === '1'){
+        // 无条件合并数据库里的列表：迁移期间新建的对话可能只写进了数据库，
+        // 之前这里要求"已启用新存储"才合并，导致最新那条时不时从列表消失。
+        if(DB_ON){
           var dl0 = await dbListConvs();
           if(dl0 && dl0.length){
             var merged = {}, base = Array.isArray(mainData) ? mainData : [];
