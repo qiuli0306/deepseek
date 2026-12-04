@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 02:30",
+  "ver": "2026-12-04 08:04",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "",
   "log": [
+    {
+      "ver": "2026-12-04 08:04",
+      "notes": [
+        "检查更新页里能看到装的是哪个安装包版本了"
+      ]
+    },
     {
       "ver": "2026-12-04 02:30",
       "notes": [

@@ -1011,7 +1011,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 02:30';
+var APP_VERSION='2026-12-04 08:04';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -7861,6 +7861,7 @@ function subLogout(){
 function subUpdatePage(){
   return '<div class="sec" style="padding-top:14px">当前版本</div>'+
     '<div class="group"><div class="row"><span class="k">网页版本</span><span class="v" style="font-size:12.5px">'+APP_VERSION+'</span></div>'+
+    '<div class="row"><span class="k">安装包版本</span><span class="v" id="apkVerRow">'+(window.__apkVer||'读取中…')+'</span></div>'+
     '<div class="row"><span class="k">运行模式</span><span class="v" style="font-size:12.5px">'+((window.__loadMode==='local')?'离线内置版':'在线最新版')+'</span></div>'+
     '<div class="row"><span class="k">检查更新</span><span class="v" id="chkState">点击检测</span></div></div>'+
     '<div style="height:10px"></div>'+
@@ -9683,7 +9684,11 @@ function anyLayerOpen(){
     });
     // 顺带取一下安装包版本号（原来靠旧包的 DSApp 桥，新包没有）
     if(AppP.getInfo){
-      AppP.getInfo().then(function(info){ window.__apkVer = (info && info.version) || ''; }).catch(function(){});
+      AppP.getInfo().then(function(info){
+        window.__apkVer = (info && info.version) || '';
+        var row = document.getElementById('apkVerRow');
+        if(row) row.textContent = window.__apkVer || '未知';
+      }).catch(function(){});
     }
   }catch(e){}
 })();
