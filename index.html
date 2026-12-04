@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 21:10';
+var APP_VERSION='2026-12-04 21:41';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3127,6 +3127,9 @@ async function migrateToDb(){
         if(rec2 && rec2.msgs && rec2.msgs.length){
           await dbPutConv({ id:rec2.id, title:rec2.title || _need[i2].title || '', ts:rec2.ts || _need[i2].ts || 0, pinned:!!rec2.pinned, extra:'' });
           await DBAPI.replaceMsgs({ convId:String(rec2.id), msgsJson:JSON.stringify(rec2.msgs.map(msgToRow)) });
+          _need[i2]._fromDb = true;
+          _need[i2]._dbn = rec2.msgs.length;
+          _need[i2].__dbSaved = rec2.msgs.length;
           okN2++;
         }
       }catch(e){}
@@ -3190,6 +3193,17 @@ async function migrateToDb(){
   try{
     var dl = await dbListConvs();
     if(dl && dl.length){ convs = dl; renderConvs(); }
+  }catch(e){}
+  // 迁移完，当前正在看的对话要重新读一遍（标记对齐，否则接着发消息会 append 空）
+  try{
+    if(curId){
+      var cc = getConv(curId);
+      if(cc && cc._fromDb && !cc.msgs){
+        var re = await dbGetMsgs(curId, 2000, Math.max(0, (cc._dbn||0) - 2000));
+        if(re && re.msgs){ cc.msgs = re.msgs; cc.__dbSaved = re.msgs.length; }
+        renderChat();
+      }
+    }
   }catch(e){}
 }
 
@@ -8414,13 +8428,24 @@ $('#convs').addEventListener('click',function(e){
           ok = true;
         }
       }catch(e){}
-      // 新存储读不到 → 回退读本地文件（旧数据一直都在，只是没搬成功）
+      // 新存储读不到 → 回退读本地文件，并立刻把数据补写回数据库，
+      // 同时对齐 __dbSaved——否则这条对话后续发消息会 append 空，只进 JSON，
+      // 下次启动从数据库读就丢了。
       if(!ok){
         try{
           var recFb = await readConvRecord('conv_' + id);
           if(recFb && recFb.msgs && recFb.msgs.length){
-            meta.msgs = recFb.msgs; ok = true;
+            meta.msgs = recFb.msgs;
             meta._dbn = recFb.msgs.length;
+            meta.__dbSaved = recFb.msgs.length;
+            ok = true;
+            // 补齐数据库：把 JSON 里的完整内容写回 SQLite
+            try{
+              await dbPutConv({ id:recFb.id, title:recFb.title || meta.title || '', ts:recFb.ts || meta.ts || 0, pinned:!!recFb.pinned, extra:'' });
+              if(DBAPI && DBAPI.replaceMsgs){
+                await DBAPI.replaceMsgs({ convId:String(recFb.id), msgsJson:JSON.stringify(recFb.msgs.map(msgToRow)) });
+              }
+            }catch(e){}
           }
         }catch(e){}
       }
@@ -10712,6 +10737,17 @@ async function repairEmptyDbConvs(){
   if(fixed){ try{ renderConvs(); }catch(e){} }
   return fixed;
 }
+
+// 新用户兜底：首次探测插件可能还没就绪，4 秒后再试一次。
+// 没有历史数据的人直接启用新存储，新对话一出生就进数据库。
+setTimeout(async function(){
+  try{
+    if(localStorage.getItem('ds_db_mode') === '1') return;
+    if(!await dbInit()) return;
+    var hasOld = (convs || []).some(function(c){ return c && c.id && !c._fromDb; });
+    if(!hasOld){ localStorage.setItem('ds_db_mode', '1'); }
+  }catch(e){}
+}, 4000);
 
 // 启动后自愈：先把"库里为空但本地有"的对话补回去
 setTimeout(function(){
