@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 18:50';
+var APP_VERSION='2026-12-04 18:59';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -6282,7 +6282,7 @@ function dataURLtoBlob(dataURL){
 
 // 上传一张图，返回 file_id（失败返回 ''）
 // 图片转 file_id 总开关：上传已加超时 + 压图，卡住会自动回退 base64
-var IMG_FILE_ID_ON = false;
+var IMG_FILE_ID_ON = true;
 var _imgFileFail = {};   // 失败过的不要再重试，免得每条消息都卡一次
 
 async function uploadImageAsFile(dataURL){
@@ -6327,8 +6327,16 @@ async function ensureImgFileIds(c){
   if(!c || !c.msgs) return;
   // 总时限：最多花 15 秒准备图片，超时就用 base64 照常发，绝不卡住对话
   var _t0 = Date.now();
-  // 所有带图消息都上传（每张只传一次），不限制条数
-  for(var i = c.msgs.length - 1; i >= 0; i--){
+  // 只上传"这次要发送的图片"（最近 2 条带图消息 + 短对话时的设定图），
+  // 全量上传既慢又没必要
+  var MAXN = 2, seenN = 0, floorIdx = 0;
+  for(var i0 = c.msgs.length - 1; i0 >= 0; i0--){
+    if(c.msgs[i0].images && c.msgs[i0].images.length){
+      seenN++;
+      if(seenN >= MAXN){ floorIdx = i0; break; }
+    }
+  }
+  for(var i = c.msgs.length - 1; i >= floorIdx; i--){
     var m = c.msgs[i];
     if(!m.images || !m.images.length) continue;
     if(!Array.isArray(m.imgFileIds)) m.imgFileIds = [];
@@ -6396,7 +6404,25 @@ function buildMessagesCore(c, startAt){
   //   ① 流量几乎为 0（每轮只发几十字节的 id）
   //   ② AI 能看到所有发过的图，不会"忘图"
   //   ③ 规则唯一，前缀永远稳定，不会因为条数/位置变化而断缓存
-  var _firstImgMsgIdx = startAt;
+  // 只带最近 2 条带图消息（+ 短对话时最早的设定图）：
+  // 全量带图会让每轮上下文里塞几十万 token，费用翻百倍
+  var MAX_IMG_MSGS = 2;
+  var _imgMsgSeen = 0;
+  var _firstImgMsgIdx = c.msgs.length;
+  var _earliestImgIdx = -1;
+  if(c.msgs.length < 120){
+    for(var _ei = startAt; _ei < c.msgs.length; _ei++){
+      if(c.msgs[_ei].images && c.msgs[_ei].images.length){ _earliestImgIdx = _ei; break; }
+    }
+  }
+  for(var _ii = c.msgs.length - 1; _ii >= startAt; _ii--){
+    var _im = c.msgs[_ii];
+    if(!_im.images || !_im.images.length) continue;
+    _imgMsgSeen++;
+    if(_imgMsgSeen > MAX_IMG_MSGS) break;
+    _firstImgMsgIdx = _ii;
+  }
+  if(_earliestImgIdx >= 0 && _earliestImgIdx < _firstImgMsgIdx) _firstImgMsgIdx = _earliestImgIdx;
   var MAX_IMG_B64 = 700 * 1024;   // 单张图片 base64 上限（超过就当占位，避免请求体过大）
 
   c.msgs.forEach(function(m, _mi){
@@ -6929,6 +6955,15 @@ async function send(text, retryIndex, skipPush){
   }
   c.ts=Date.now();
   saveC(); try{ saveListNow(); }catch(e){} renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
+
+  // 图片转 file_id：最多等 3 秒（此时按钮已禁用，不会重复发送）。
+  // 传完就用 id（省 160 倍 token），超时就用 base64 照常发。
+  try{
+    await Promise.race([
+      ensureImgFileIds(c).catch(function(){}),
+      new Promise(function(r){ setTimeout(r, 3000); })
+    ]);
+  }catch(e){}
 
 
 

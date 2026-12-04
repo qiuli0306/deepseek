@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 18:50",
+  "ver": "2026-12-04 18:59",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.92",
   "log": [
+    {
+      "ver": "2026-12-04 18:59",
+      "notes": [
+        "图片重新只上传一次（每张图从数万 token 降到两百多），带图的对话花费会明显下降",
+        "同时只带最近的图片进上下文，老图不再每轮重复计费"
+      ]
+    },
     {
       "ver": "2026-12-04 18:50",
       "notes": [
