@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- 安全策略：只允许本页脚本，阻止外部脚本注入（防轻量劫持） -->
 <!-- 只放行 51.la 的统计脚本域名，其它外部脚本仍然禁止（防轻量劫持） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http://127.0.0.1:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; object-src 'none'; base-uri 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http://127.0.0.1:*; connect-src 'self' https: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self';">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 19:07';
+var APP_VERSION='2026-12-04 19:16';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4085,10 +4085,21 @@ function ensureProxyPort(){
     try{
       var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
       if(!B || !B.proxyPort){ resolve(0); return; }
-      B.proxyPort().then(function(r){
-        if(r && r.port){ window.__proxyPort = r.port; resolve(r.port); }
-        else { window.__proxyErr = (r && r.error) || '端口没拿到'; resolve(0); }
-      }).catch(function(e){ window.__proxyErr = String(e && e.message || e); resolve(0); });
+      // 端口可能还没 bind 完：最多重试 5 次（共约 2.5 秒）
+      var _try = 0;
+      (function loop(){
+        _try++;
+        B.proxyPort().then(function(r){
+          if(r && r.port){ window.__proxyPort = r.port; resolve(r.port); return; }
+          if(_try < 5){ setTimeout(loop, 500); return; }
+          window.__proxyErr = (r && r.error) || '端口没拿到';
+          resolve(0);
+        }).catch(function(e){
+          if(_try < 5){ setTimeout(loop, 500); return; }
+          window.__proxyErr = String(e && e.message || e);
+          resolve(0);
+        });
+      })();
     }catch(e){ resolve(0); }
   });
 }
@@ -5993,11 +6004,13 @@ function apiFetch(url, opts){
   // 第三方（中转）地址：必须走本地代理，否则被 CORS 拦住。
   // 关键：不能只用"当前拿到的 port"，端口可能在请求发出时还没就绪——
   // 之前就是这里退化成直连，导致中转突然用不了。现在先确保端口。
-  // 2.2 的做法：先用同步端口，拿不到才异步等（避免第一请求退化成直连）
-  var _sp = syncProxyPort();
-  return Promise.resolve(port || _sp || ensureProxyPort()).then(function(p){
-    var pp = port || _sp || p;
-    if(!pp){ return fetch(url, opts); }
+  // 第三方地址：先直连（很多中转站允许跨域，直连最快最稳），
+  // 直连被 CORS 拦住时才回退本地代理。
+  // 2.2 就是"拿不到端口就直连"才一直能用，我之前改成一律走代理，反而更脆。
+  return fetch(url, opts).catch(function(){
+    return Promise.resolve(port || syncProxyPort() || ensureProxyPort()).then(function(p){
+      var pp = port || syncProxyPort() || p;
+      if(!pp){ throw new Error('third-party-blocked'); }
 
     var o = {};
     for(var k in opts){ if(Object.prototype.hasOwnProperty.call(opts,k)) o[k] = opts[k]; }
@@ -6013,11 +6026,8 @@ function apiFetch(url, opts){
     if(auth) h['X-Target-Auth'] = auth;
     o.headers = h;
 
-    return fetch('http://127.0.0.1:'+pp+'/proxy?target='+encodeURIComponent(url), o)
-      .catch(function(){
-        // 代理层失败（网络/端口异常）→ 回退直连
-        return fetch(url, opts);
-      });
+      return fetch('http://127.0.0.1:'+pp+'/proxy?target='+encodeURIComponent(url), o);
+    });
   });
 }
 
@@ -6052,8 +6062,11 @@ async function testApiKey(){
   }catch(e){
     var msg = String((e&&e.message)||'');
     // 中转失败最常见的两种：包太旧（没有本地代理）或地址不通
-    if(/Failed to fetch|NetworkError|Load failed/i.test(msg) && !/^https?:\/\/api\.deepseek\.com/i.test(base) && !syncProxyPort()){
-      toast('这是第三方地址，需要新版安装包才能连（本地代理没就绪），请更新后再试');
+    if(/Failed to fetch|NetworkError|Load failed|third-party-blocked/i.test(msg)){
+      var hasProxy = !!syncProxyPort();
+      toast(hasProxy
+        ? ('直连和本地代理都没通：请确认地址 ' + base + ' 可在手机浏览器打开')
+        : ('连不上 ' + base + '：直连被跨域拦住，本地代理也没就绪（请更新安装包）'));
       return;
     }
     if(msg.indexOf('non ISO-8859-1')>=0) toast('Key 里有中文/全角字符，重新粘贴一次');
