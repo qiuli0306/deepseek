@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 23:37",
+  "ver": "2026-12-04 23:49",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-04 23:49",
+      "notes": [
+        "修好了生成时没有三个点、内容整段蹦出来的情况：正在生成的那条消息不会再被当成空白跳过"
+      ]
+    },
     {
       "ver": "2026-12-04 23:37",
       "notes": [

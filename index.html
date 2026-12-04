@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 23:37';
+var APP_VERSION='2026-12-04 23:49';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3337,8 +3337,11 @@ function renderChat(){
   c.msgs.forEach(function(m,idx){
     if(idx < startIdx) return;
     // 完全空的消息（没正文、没图、没文件、没思维链）不渲染空气泡，
-    // 数据不动，发送端本来也会跳过它们，继续聊天完全不受影响
-    if(m && !m.content && !(m.images&&m.images.length) && !(m.files&&m.files.length) && !m.reasoning) return;
+    // 数据不动，发送端本来也会跳过它们，继续聊天完全不受影响。
+    // 但「正在流式生成中的最后一条」content 暂时也是空的，必须保留显示三个点，
+    // 否则 paint 找不到 DOM 节点，逐字渲染就断了（表现成蹦一大段）。
+    var _streamingTail = busy && idx === c.msgs.length - 1;
+    if(!_streamingTail && m && !m.content && !(m.images&&m.images.length) && !(m.files&&m.files.length) && !m.reasoning) return;
     if(m.role==='user'){
       h+='<div class="msg user" data-i="'+idx+'">'+
          '<div class="wrapin">'+
