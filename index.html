@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 10:06';
+var APP_VERSION='2026-12-04 10:08';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1311,6 +1311,24 @@ async function resolveImg(src){
   return '';
 }
 
+// 往上加载更早的消息（从分片里读，不清空已载入的）
+async function loadOlderChunks(c){
+  if(!c || !c.id) return false;
+  var key = 'conv_' + c.id;
+  var from = c.__tailFrom;
+  if(from == null || from <= 0) return false;
+  var got = 0;
+  var newFrom = from;
+  for(var i = from - 1; i >= 0 && got < 800; i--){
+    var part = null;
+    try{ part = await idbGet(key + '#' + i); }catch(e){}
+    if(part && part.length){ c.msgs = part.concat(c.msgs); got += part.length; newFrom = i; }
+    if(got >= 800) break;
+  }
+  c.__tailFrom = newFrom;
+  return got > 0;
+}
+
 async function readConvRecord(key){
   var obj = await idbGet(key);
   // 兜底：新存储里没有、或只有标题没有正文时，回头去旧库找一次。
@@ -1326,12 +1344,18 @@ async function readConvRecord(key){
   if(!obj) return null;
   if(obj.__chunks){
     _chunkCount[key] = obj.__chunks;
+    // 只从尾部往前读，够 TAIL_MSGS 就停：
+    // 几条上万消息的对话一次性全读进内存，打开就闪退。
+    var TAIL_MSGS = 2000;
     var all = [];
-    for(var i = 0; i < obj.__chunks; i++){
+    var fromIdx = obj.__chunks;
+    for(var i = obj.__chunks - 1; i >= 0; i--){
       var part = null;
       try{ part = await idbGet(key + '#' + i); }catch(e){}
-      if(part) all = all.concat(part);
+      if(part){ all = part.concat(all); fromIdx = i; }
+      if(all.length >= TAIL_MSGS) break;
     }
+    obj.__tailFrom = fromIdx;
     if(!all.length){
       // 分片全空 = 只写了头就断了，再试一次旧库
       try{
@@ -2857,7 +2881,14 @@ function renderChat(){
   msgs.innerHTML=h;
   var cm = document.getElementById('chatMore');
   if(cm){
-    cm.onclick = function(){
+    cm.onclick = async function(){
+      // 先看存储里还有没有更早的，有就补进来（内存里只有最近的一段）
+      try{
+        if(c && (c.__tailFrom || 0) > 0){
+          var gotMore = await loadOlderChunks(c);
+          if(gotMore){ renderChat(); return; }
+        }
+      }catch(e){}
       window.__chatLimit = (window.__chatLimit || CHAT_PAGE) + CHAT_PAGE;
       var sc = $('#scroll');
       var keep = sc ? sc.scrollHeight : 0;

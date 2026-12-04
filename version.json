@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 10:06",
+  "ver": "2026-12-04 10:08",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.66",
   "log": [
+    {
+      "ver": "2026-12-04 10:08",
+      "notes": [
+        "打开很长的对话只先载入最近一段，往上翻再继续加载，内存占用大幅下降"
+      ]
+    },
     {
       "ver": "2026-12-04 10:06",
       "notes": [
