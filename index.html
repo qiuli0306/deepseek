@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 08:24';
+var APP_VERSION='2026-12-04 08:49';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4379,6 +4379,17 @@ async function runStorageDiag(){
     convs.forEach(function(c){ inMemory[c.id] = true; });
     var missing = recoveredIds.filter(function(id){ return !inMemory[id]; });
 
+    // 旧库（浏览器 IndexedDB）里还有多少条：当前若是文件模式，这里往往是数据真正在的地方
+    var legacyIds = [];
+    try{
+      var rawK = await rawAllKeys();
+      for(var rk = 0; rk < rawK.length; rk++){
+        var ks2 = String(rawK[rk]);
+        if(ks2.indexOf('conv_') !== 0 || ks2.indexOf('#') >= 0) continue;
+        legacyIds.push(ks2.slice(5));
+      }
+    }catch(e){}
+
     // 列表索引里的条数
     var listData = null;
     try{ listData = await idbGet('convs'); }catch(e){}
@@ -4389,7 +4400,8 @@ async function runStorageDiag(){
     html += '本地数据库里的对话：<b style="color:#4d6bfe">' + recoveredIds.length + '</b> 个<br>';
     html += '消息总数：<b>' + totalMsgs.toLocaleString() + '</b> 条<br>';
     html += '列表记录：<b>' + listCount + '</b> 条<br>';
-    html += '当前显示的：<b>' + convs.length + '</b> 个';
+    html += '当前显示的：<b>' + convs.length + '</b> 个<br>';
+    html += '浏览器旧库里的对话：<b style="color:' + (legacyIds.length? '#1e8e3e':'#888') + '">' + legacyIds.length + '</b> 个';
     html += '</div>';
 
     if(missing.length > 0){
@@ -4402,8 +4414,11 @@ async function runStorageDiag(){
       if(missing.length > 20) html += '……还有 ' + (missing.length-20) + ' 个';
       html += '</div>';
       html += '<button id="diagRestore" style="width:100%;padding:12px;border:0;border-radius:10px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px">立即恢复这 '+ missing.length +' 个对话</button>';
+    } else if(recoveredIds.length === 0 && legacyIds.length > 0){
+      html += '<div style="color:#1e8e3e;line-height:1.7">数据在<b>浏览器旧库</b>里，共 '+ legacyIds.length +' 个对话，还没搬到新存储。</div>';
+      html += '<button id="diagLegacy" style="width:100%;padding:12px;border:0;border-radius:10px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin:10px 0 8px">把这些对话搬回来</button>';
     } else if(recoveredIds.length === 0){
-      html += '<div style="color:#d93025;line-height:1.7">本地数据库里<b>没有任何对话数据</b>。<br><br>说明数据确实已被清除，无法恢复。<br><br>可能原因：清理软件、系统清理缓存、或手动清除了应用数据。</div>';
+      html += '<div style="color:#d93025;line-height:1.7">当前存储里<b>没有任何对话数据</b>，旧库里也没有。<br><br>说明数据确实已被清除，无法恢复。<br><br>可能原因：清理软件、系统清理缓存、或手动清除了应用数据。</div>';
     } else {
       html += '<div style="color:#1e8e3e">数据完整，没有发现丢失的对话。</div>';
     }
@@ -4412,6 +4427,29 @@ async function runStorageDiag(){
 
     var card = mask.firstChild;
     card.innerHTML = html;
+
+    var lg = document.getElementById('diagLegacy');
+    if(lg) lg.onclick = async function(){
+      lg.disabled = true; lg.textContent = '正在搬…';
+      var okN = 0;
+      try{
+        _fsForce = true;
+        for(var li = 0; li < legacyIds.length; li++){
+          try{
+            var o = await readLegacyConvFull('conv_' + legacyIds[li]);
+            if(o && o.msgs){ await saveConvRecord(o); okN++; }
+          }catch(e){}
+        }
+      }finally{ _fsForce = false; }
+      try{
+        var lm = await fsRead('convs') || {};
+        var arr = Object.keys(lm).map(function(k){ return lm[k]; }).filter(function(c){ return c && c.id; })
+                  .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+        if(arr.length){ convs = arr; saveC(); renderConvs(); updateHeadTitle(); }
+      }catch(e){}
+      toast(okN ? ('已搬回 ' + okN + ' 个对话，看列表') : '没搬成功，数据仍在旧库里');
+      try{ mask.parentNode.removeChild(mask); }catch(e){}
+    };
 
     var rc = document.getElementById('diagRestore');
     if(rc) rc.onclick = async function(){
@@ -8369,7 +8407,9 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='mShrinkImgs'){ shrinkAllImages(); return; }
   if(e.target.id==='mDiag'){ runStorageDiag(); return; }
   if(e.target.id==='mClear'){
-    if(!confirm('清空全部对话？')) return;
+    // 双击式确认：必须手动输入「清空」两个字，避免着急时误点
+    var typed = prompt('这个操作会删掉全部对话，不能撤回。\n如果确定，请输入：清空');
+    if(typed !== '清空'){ toast('已取消'); return; }
     convs=[]; curId=null;
     // 清掉所有单条缓存，否则重开会被恢复
     idbAllKeys().then(function(ks){
@@ -9874,8 +9914,22 @@ function showV3Notice(){
           _storeState.idb = '浏览器存储';
         }
       }catch(e){ _fsMode = false; }
+      if(window.__rescued){
+        // 关键：搬完之后把列表重新读一遍并刷新界面，否则弹了提示但列表还是空的
+        try{
+          var lmap2 = await fsRead('convs') || {};
+          var arr2 = Object.keys(lmap2).map(function(k){ return lmap2[k]; })
+                     .filter(function(c){ return c && c.id; })
+                     .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+          if(arr2.length){
+            convs = arr2;
+            try{ saveC(); }catch(e){}
+            renderConvs(); updateHeadTitle();
+          }
+        }catch(e){}
+      }
       if(window.__rescuedOk){
-        setTimeout(function(){ toast('已找回 ' + window.__rescued + ' 条历史对话'); }, 1500);
+        setTimeout(function(){ toast('已找回 ' + window.__rescued + ' 条历史对话，请看列表'); }, 1500);
       }else if(window.__rescued){
         setTimeout(function(){ toast('发现 ' + window.__rescued + ' 条历史对话，可在「存储诊断」找回'); }, 1500);
       }

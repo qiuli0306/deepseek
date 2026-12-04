@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-04 08:24",
+  "ver": "2026-12-04 08:49",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.66",
   "log": [
+    {
+      "ver": "2026-12-04 08:49",
+      "notes": [
+        "找回历史对话后会立刻刷新列表，不用再手动重开",
+        "存储诊断会分别显示新存储和旧库里各有多少个对话，还能一键搬回来"
+      ]
+    },
     {
       "ver": "2026-12-04 08:24",
       "notes": [
