@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 08:59';
+var APP_VERSION='2026-12-04 09:08';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1274,8 +1274,10 @@ async function saveConvRecord(c){
   var head = {};
   for(var k2 in packed){ if(k2 !== 'msgs') head[k2] = packed[k2]; }
   head.__chunks = chunks.length;
-  await idbSet(base, head);
+  // 顺序很重要：先写全部分片，最后才写头部。
+  // 反过来的话，分片写到一半中断，头部还在，就会出现"列表有标题、点进去空白"。
   for(var ci = 0; ci < chunks.length; ci++){ await idbSet(base + '#' + ci, chunks[ci]); }
+  await idbSet(base, head);
   await clearChunksFor(base, chunks.length);
   return true;
 }
@@ -1301,6 +1303,16 @@ async function unpackConv(c){
 
 async function readConvRecord(key){
   var obj = await idbGet(key);
+  // 兜底：新存储里没有、或只有标题没有正文时，回头去旧库找一次。
+  // 搬家过程中途断掉（写了一半）就会出现"列表有标题、点进去空白"。
+  if(!obj || !obj.msgs || !obj.msgs.length){
+    var legacy = null;
+    try{ legacy = await rawGet(key); }catch(e){ legacy = null; }
+    if(legacy && legacy.msgs && legacy.msgs.length){
+      obj = legacy;
+      try{ await saveConvRecord(obj); }catch(e){}   // 顺手补写回新存储
+    }
+  }
   if(!obj) return null;
   if(obj.__chunks){
     _chunkCount[key] = obj.__chunks;
@@ -1310,8 +1322,17 @@ async function readConvRecord(key){
       try{ part = await idbGet(key + '#' + i); }catch(e){}
       if(part) all = all.concat(part);
     }
-    obj.msgs = all;
-    delete obj.__chunks;
+    if(!all.length){
+      // 分片全空 = 只写了头就断了，再试一次旧库
+      try{
+        var lg2 = await rawGet(key);
+        if(lg2 && lg2.msgs && lg2.msgs.length){ obj = lg2; }
+      }catch(e){}
+      if(obj.__chunks){ obj.msgs = all; delete obj.__chunks; }
+    } else {
+      obj.msgs = all;
+      delete obj.__chunks;
+    }
   } else {
     _chunkCount[key] = 0;
   }

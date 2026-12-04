@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 08:59",
+  "ver": "2026-12-04 09:08",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.66",
   "log": [
+    {
+      "ver": "2026-12-04 09:08",
+      "notes": [
+        "修好了列表里有标题但点进去是空白的情况，打不开的会自动去旧库找回来"
+      ]
+    },
     {
       "ver": "2026-12-04 08:59",
       "notes": [
