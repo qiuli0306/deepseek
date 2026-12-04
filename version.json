@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 18:59",
+  "ver": "2026-12-04 19:07",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.92",
   "log": [
+    {
+      "ver": "2026-12-04 19:07",
+      "notes": [
+        "「检查并修复存储」按钮一直显示：已启用的点一下会补回没搬全的对话，还没启用的点了会直接搬"
+      ]
+    },
     {
       "ver": "2026-12-04 18:59",
       "notes": [

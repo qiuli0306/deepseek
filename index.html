@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 18:59';
+var APP_VERSION='2026-12-04 19:07';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3071,7 +3071,38 @@ async function migrateInBackground(budget){
 
 // 把现有对话搬进数据库
 async function migrateToDb(){
-  // 一次搬完剩余（带大进度条），搬完自动启用新存储
+  // 已启用 → 修复模式：补搬"库里为空/漏搬"的对话
+  if(localStorage.getItem('ds_db_mode') === '1'){
+    if(!await dbInit()){ toast('新存储不可用，请先更新安装包'); return; }
+    var _done = bgMigDoneIds();
+    var _need = (convs || []).filter(function(c){
+      return c && c.id && (c._dbn === 0 || _done.indexOf(String(c.id)) < 0);
+    });
+    if(!_need.length){ toast('检查完毕，没有需要补的对话'); return; }
+    showMigrateBar(_need.length);
+    var okN2 = 0;
+    for(var i2 = 0; i2 < _need.length; i2++){
+      setMigrateProgress(i2, _need.length, '正在补第 ' + (i2+1) + ' 条');
+      try{
+        var rec2 = await readConvRecord('conv_' + _need[i2].id);
+        if(rec2 && rec2.msgs && rec2.msgs.length){
+          await dbPutConv({ id:rec2.id, title:rec2.title || _need[i2].title || '', ts:rec2.ts || _need[i2].ts || 0, pinned:!!rec2.pinned, extra:'' });
+          await DBAPI.replaceMsgs({ convId:String(rec2.id), msgsJson:JSON.stringify(rec2.msgs.map(msgToRow)) });
+          okN2++;
+        }
+      }catch(e){}
+      if(i2 % 3 === 2) await new Promise(function(r){ setTimeout(r, 0); });
+    }
+    setMigrateProgress(_need.length, _need.length, '完成');
+    await new Promise(function(r){ setTimeout(r, 300); });
+    hideMigrateBar();
+    var dl3 = await dbListConvs();
+    if(dl3 && dl3.length){ convs = dl3; renderConvs(); }
+    toast('已修复 ' + okN2 + ' 条对话');
+    return;
+  }
+
+  // 未启用 → 全量迁移
   if(!await dbInit()){
     var cap = !!(window.Capacitor);
     var hasPlug = !!(window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsDb);
@@ -9087,11 +9118,18 @@ function subData(){
   '<div class="hint" style="margin:6px 2px 0">把前面的剧情整理成前情提要，保留人物和关键事件。压缩后翻历史不受影响。</div>'+
   '<div style="height:8px"></div>'+
   (function(){
+    // 按钮常显：已启用的给「检查并修复」，没启用的给「启用」
+    // （之前已启用就直接隐藏，用户想修复也找不到入口）
     var done = localStorage.getItem('ds_db_mode') === '1';
-    if(done) return '';
     var migrated = [];
     try{ migrated = JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){}
     var left = (convs || []).filter(function(c){ return c && c.id && migrated.indexOf(String(c.id)) < 0; }).length;
+    var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
+    if(done){
+      return '<button class="btn" id="mDbMigrate">检查并修复存储'+
+        ((left || emptyDb) ? ('（待处理 ' + (left + emptyDb) + ' 条）') : '')+'</button>'+
+        '<div class="hint" style="margin:6px 2px 0">已启用新存储。点一下会检查有没有对话没搬全，缺的会补回来。旧数据不会被删。</div>';
+    }
     return '<button class="btn" id="mDbMigrate">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
       '<div class="hint" style="margin:6px 2px 0">点一下会把现有对话搬到新存储（一条消息存一行），搬的过程中有进度条。'+
       '旧数据不会被删，不点也能正常用。</div>';
