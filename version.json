@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 13:10",
+  "ver": "2026-12-04 13:23",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.88",
   "log": [
+    {
+      "ver": "2026-12-04 13:23",
+      "notes": [
+        "中转 API 按旧版的做法改了：启动时就把本地代理端口交给页面，第一次请求就能走通"
+      ]
+    },
     {
       "ver": "2026-12-04 13:10",
       "notes": [
