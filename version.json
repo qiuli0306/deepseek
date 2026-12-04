@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 12:10",
+  "ver": "2026-12-04 12:27",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.83",
   "log": [
+    {
+      "ver": "2026-12-04 12:27",
+      "notes": [
+        "全屏改成先确认状态栏高度再生效：量不到就保持普通布局，左上角菜单和抽屉顶部不会再被压住"
+      ]
+    },
     {
       "ver": "2026-12-04 12:10",
       "notes": [
