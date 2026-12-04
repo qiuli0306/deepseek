@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 19:55';
+var APP_VERSION='2026-12-04 21:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -10499,6 +10499,20 @@ async function pullLatestHtml(wantVer){
   }
   throw new Error('没有线路给出新版本');
 }
+// 版本号比较：按数字段逐个比，"3.0.97" > "3.0.92"
+// 不能用 !== 判断——装了新版的会被要求装旧版
+function verCompare(a, b){
+  var pa = String(a||'').split(/[.\-+_]/).map(function(x){ var n=parseInt(x,10); return isNaN(n)?0:n; });
+  var pb = String(b||'').split(/[.\-+_]/).map(function(x){ var n=parseInt(x,10); return isNaN(n)?0:n; });
+  var n = Math.max(pa.length, pb.length);
+  for(var i = 0; i < n; i++){
+    var x = pa[i] || 0, y = pb[i] || 0;
+    if(x > y) return 1;
+    if(x < y) return -1;
+  }
+  return 0;
+}
+
 function apkVersionNow(){
   try{ if(window.DSApp && window.DSApp.apkVersion) return String(window.DSApp.apkVersion()||''); }catch(e){}
   return String(window.__apkVer || '');
@@ -10573,7 +10587,9 @@ function checkUpdate(manual){
       try{
         var curApk = apkVersionNow();
         var latestApk = (j && j.apkVer) || '';
-        if(curApk && latestApk && curApk !== latestApk) needApkReinstall = true;
+        // 只有当前版本"落后于"目标版本才提示；
+        // 装得比目标新（比如装了 97、配置写 92）绝不能提示降级
+        if(curApk && latestApk && verCompare(curApk, latestApk) < 0) needApkReinstall = true;
       }catch(e){}
 
       if(needApkReinstall){

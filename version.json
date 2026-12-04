@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 19:55",
+  "ver": "2026-12-04 21:10",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "3.0.92",
+  "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-04 21:10",
+      "notes": [
+        "修好了装了新版却提示装旧版的情况：现在只在安装包确实比目标落后时才提示更新"
+      ]
+    },
     {
       "ver": "2026-12-04 19:55",
       "notes": [
