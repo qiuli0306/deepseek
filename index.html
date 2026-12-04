@@ -179,6 +179,7 @@ input,textarea{font-family:inherit;color:inherit;font-size:inherit}
   transition:opacity .16s,transform .16s}
 .jumpbottom.on{opacity:1;pointer-events:auto;transform:none}
 .jumpbottom:active{transform:scale(.94)}
+@keyframes dspin{to{transform:rotate(360deg)}}
 /* 等待时的状态小字（"正在准备图片 2/5…"） */
 .pending-note{font-size:12px;color:var(--fg3);margin-top:6px;letter-spacing:.2px}
 .tools{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:12px;color:var(--fg2);min-width:0}
@@ -1003,7 +1004,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 10:08';
+var APP_VERSION='2026-12-04 10:31';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1329,18 +1330,12 @@ async function loadOlderChunks(c){
   return got > 0;
 }
 
-async function readConvRecord(key){
+async function readConvRecord(key, onProgress){
   var obj = await idbGet(key);
-  // 兜底：新存储里没有、或只有标题没有正文时，回头去旧库找一次。
-  // 搬家过程中途断掉（写了一半）就会出现"列表有标题、点进去空白"。
-  if(!obj || !obj.msgs || !obj.msgs.length){
-    var legacy = null;
-    try{ legacy = await rawGet(key); }catch(e){ legacy = null; }
-    if(legacy && legacy.msgs && legacy.msgs.length){
-      obj = legacy;
-      try{ await saveConvRecord(obj); }catch(e){}   // 顺手补写回新存储
-    }
-  }
+  // 注意：这里不再自动回读旧库。
+  // 旧库里是「整条对话一个对象」，遇到超大对话（几万条消息 + 内嵌图片）
+  // 一次读取就会把内存撑爆，表现为"点进去是初始界面，再点就闪退"。
+  // 需要从旧库找回时，走「数据管理 → 存储诊断」手动处理。
   if(!obj) return null;
   if(obj.__chunks){
     _chunkCount[key] = obj.__chunks;
@@ -1349,20 +1344,18 @@ async function readConvRecord(key){
     var TAIL_MSGS = 2000;
     var all = [];
     var fromIdx = obj.__chunks;
+    if(onProgress) try{ onProgress(0, obj.__chunks); }catch(e){}
     for(var i = obj.__chunks - 1; i >= 0; i--){
       var part = null;
       try{ part = await idbGet(key + '#' + i); }catch(e){}
       if(part){ all = part.concat(all); fromIdx = i; }
+      if(onProgress) try{ onProgress(obj.__chunks - i, obj.__chunks); }catch(e){}
       if(all.length >= TAIL_MSGS) break;
     }
     obj.__tailFrom = fromIdx;
     if(!all.length){
-      // 分片全空 = 只写了头就断了，再试一次旧库
-      try{
-        var lg2 = await rawGet(key);
-        if(lg2 && lg2.msgs && lg2.msgs.length){ obj = lg2; }
-      }catch(e){}
-      if(obj.__chunks){ obj.msgs = all; delete obj.__chunks; }
+      // 分片全空：只保留空结果，交给「存储诊断」处理，绝不在这里读旧库
+      obj.msgs = all; delete obj.__chunks;
     } else {
       obj.msgs = all;
       delete obj.__chunks;
@@ -1856,13 +1849,30 @@ function warnSaveFailed(err){
   return false;
 }
 // 只写当前对话（发消息、切对话走这条，绝不重写整表）
+// 正在写的对话记录：同一个对话的写入串行化，避免并发写把文件写坏
+var _saveQueue = {};
 function saveC(conv){
   try{
-    // 传了对象就存那个（用于抽屉里操作非当前对话），没传还是存当前对话
     var c = conv || cur();
-    if(c) saveConvRecord(c).catch(function(err){
-      if(!window.__quotaWarned && warnSaveFailed(err)){ window.__quotaWarned = true; }
-    });
+    if(!c) { scheduleListSave(); return; }
+    var id = c.id;
+    // 超大对话（每条消息很多）不再每次都整条重写：延后合并写，避免卡住界面
+    var big = (c.msgs && c.msgs.length > 3000);
+    var doWrite = function(){
+      saveConvRecord(c).catch(function(err){
+        if(!window.__quotaWarned && warnSaveFailed(err)){ window.__quotaWarned = true; }
+      });
+    };
+    if(big){
+      if(!_saveQueue[id]){
+        _saveQueue[id] = setTimeout(function(){
+          _saveQueue[id] = null;
+          doWrite();
+        }, 2500);          // 大对话：2.5 秒内的多次改动合并成一次写
+      }
+    } else {
+      doWrite();
+    }
   }catch(e){}
   scheduleListSave();
 }
@@ -2657,6 +2667,29 @@ function avImg(kind){
 
 /* ================= 消息渲染 ================= */
 // 渲染完成后，把占位的图片一个个读出来填上（可视区内才读，省内存）
+// 加载遮罩：显示"正在加载对话 3/12 段…"，白屏时用户不会以为卡死
+function showLoadMask(title, sub){
+  hideLoadMask();
+  var d = document.createElement('div');
+  d.id = 'loadMask';
+  d.style.cssText = 'position:fixed;inset:0;z-index:99997;background:var(--bg,#fff);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px';
+  d.innerHTML = '<div style="width:26px;height:26px;border:3px solid rgba(77,107,254,.25);border-top-color:#4d6bfe;border-radius:50%;animation:dspin .8s linear infinite"></div>'+
+    '<div id="loadMaskTxt" style="font-size:14px;color:#666">'+esc(title||'正在加载…')+'</div>'+
+    (sub ? '<div style="font-size:12px;color:#aaa;max-width:70%;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(sub)+'</div>' : '');
+  document.body.appendChild(d);
+  // 保险：最多盖 12 秒，万一读取真的卡住也要让用户能操作
+  clearTimeout(window.__loadMaskT);
+  window.__loadMaskT = setTimeout(function(){ hideLoadMask(); }, 12000);
+}
+function setLoadMask(txt){
+  var el = document.getElementById('loadMaskTxt');
+  if(el && txt) el.textContent = txt;
+}
+function hideLoadMask(){
+  var d = document.getElementById('loadMask');
+  if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
 function hydrateImages(root){
   try{
     var nodes = (root || document).querySelectorAll('img[data-ref]');
@@ -2739,7 +2772,14 @@ function renderChat(){
   setTimeout(function(){ try{ hydrateImages(document.getElementById('msgs')||document); }catch(e){} }, 40);
   var c=cur(), msgs=$('#msgs'), welcome=$('#welcome');
   if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
-  if(!c||!c.msgs.length){ welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle(); return; }
+  if(!c||!c.msgs.length){
+    welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle();
+    // 标题在、正文读不出来：明确告诉用户，而不是让他看到"初始界面"发懵
+    if(c && c.id && (c.title || '').trim()){
+      setTimeout(function(){ toast('这条对话的正文没能读出来，去「数据管理 → 存储诊断」看看'); }, 400);
+    }
+    return;
+  }
   welcome.style.display='none';
   var ic=icons(), h='';
   // 长对话分页：只渲染最近 CHAT_LIMIT 条，避免上百条全量重绘卡顿
@@ -4436,9 +4476,17 @@ async function runStorageDiag(){
     // 关键：只记 id / 标题 / 条数，绝不把对话正文和图片留在内存里。
     // 之前把 70 个对话（1.2 万条消息 + 图片）全塞进内存，扫描完直接闪退。
     var keyOf = {};
+    var skippedBig = 0;
     for(var i=0;i<keys.length;i++){
       var k = String(keys[i]);
       if(k === 'convs') continue;
+      // 先看大小：超大记录读进来就会把内存撑爆（闪退），直接跳过并报告
+      try{
+        if(_fsMode && _fsApi && _fsApi.stat){
+          var st = await _fsApi.stat({ path:String(k), directory:'DATA' }).catch(function(){ return null; });
+          if(st && st.size && st.size > 6 * 1024 * 1024){ skippedBig++; continue; }
+        }
+      }catch(e){}
       var v = null;
       try{ v = await idbGet(k); }catch(e){ continue; }
       if(v && v.id && Array.isArray(v.msgs) && v.msgs.length){
@@ -4501,6 +4549,7 @@ async function runStorageDiag(){
     html += '列表记录：<b>' + listCount + '</b> 条<br>';
     html += '当前显示的：<b>' + convs.length + '</b> 个<br>';
     html += '浏览器旧库里的对话：<b style="color:' + (legacyIds.length? '#1e8e3e':'#888') + '">' + legacyIds.length + '</b> 个';
+    if(skippedBig) html += '<br>超大对话（本次未扫描）：<b style="color:#d93025">' + skippedBig + '</b> 个';
     html += '</div>';
 
     if(missing.length > 0){
@@ -6472,7 +6521,7 @@ async function send(text, retryIndex, skipPush){
     // 首字节超时：60 秒内连响应头都没回，就当作卡住，主动中断
     var _t = setTimeout(function(){
       try{ if(ac) ac.abort(); }catch(e){}
-    }, 60000);
+    }, 30000);
     try{
       return await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
         method:'POST',
@@ -6508,7 +6557,7 @@ async function send(text, retryIndex, skipPush){
     // 免得上游卡住时界面一直停在"三个点"。
     var _lastAt = Date.now();
     var _idleTimer = setInterval(function(){
-      if(ac && Date.now() - _lastAt > 45000){
+      if(ac && Date.now() - _lastAt > 30000){
         try{ ac.abort(); }catch(e){}
       }
     }, 5000);
@@ -7650,7 +7699,36 @@ $('#convs').addEventListener('click',function(e){
     if(multiSel.has(id)) multiSel.delete(id); else multiSel.add(id);
     renderConvs(); return;
   }
-  curId=id; closeDrawer(); renderChat(); renderConvs(); updateHeadTitle();
+  curId=id; closeDrawer(); updateHeadTitle();
+  // 正文按需加载：第一次点开读一次，之后留在内存里，再点就是秒开
+  var meta = convs.filter(function(x){ return x.id===id; })[0];
+  if(meta && !meta.msgs){
+    renderConvs();
+    // 加载进度层：白屏最容易让人以为卡死
+    showLoadMask('正在加载对话…', meta.title || '');
+    readConvRecord('conv_' + id, function(done, total){
+      if(total > 1) setLoadMask('正在加载对话 ' + Math.min(done, total) + '/' + total + ' 段…');
+    }).then(function(rec){
+      if(rec && rec.msgs){
+        meta.msgs = rec.msgs;
+        meta._compact = rec._compact;
+        meta._trimDropped = rec._trimDropped;
+        if(rec._rp) meta._rp = true;
+      } else {
+        meta.msgs = [];
+      }
+      hideLoadMask();
+      renderChat(); renderConvs();
+      if(!meta.msgs.length) toast('这条对话的正文没能读出来');
+    }).catch(function(){
+      hideLoadMask();
+      meta.msgs = [];
+      renderChat(); renderConvs();
+      toast('这条对话打不开，去「存储诊断」看看');
+    });
+    return;
+  }
+  renderChat(); renderConvs();
 });
 // ===== 清理对话里的拒绝记录 =====
 // 场景：开了角色扮演，但旧对话里 AI 之前拒绝过，会沿用拒绝
@@ -10079,7 +10157,10 @@ function showV3Notice(){
         }catch(e){}
       }
       var mainData = await idbGet('convs').catch(function(){ return null; });
-      var cached = await loadConvCaches().catch(function(){ return []; });
+      // 关键改动：启动时不再把所有对话的正文都读进内存。
+      // 以前这里会加载全部对话（有人 5 万条消息），一启动就吃光内存，表现为卡顿和闪退。
+      // 现在只用列表元数据；点开某条对话时才读它的正文，读过的留在内存里秒开。
+      var cached = [];
       // 上次关闭时来不及写入 IndexedDB 的紧急快照（localStorage 同步兜底）
       var em = null;
       try{ em = JSON.parse(localStorage.getItem(EM_KEY) || 'null'); }catch(e){}
