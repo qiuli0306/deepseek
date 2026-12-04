@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 23:23';
+var APP_VERSION='2026-12-04 23:37';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -6471,10 +6471,7 @@ async function ensureImgFileIds(c){
       if(fid){ m.imgFileIds[k] = fid; _budget--; }
     }
   }
-  try{
-    var _ai2 = c.msgs[c.msgs.length-1];
-    if(_ai2 && _ai2.role === 'assistant'){ _ai2.pendingNote = ''; if(typeof renderChat === 'function') renderChat(); }
-  }catch(e){}
+  // 后台静默上传，不刷新界面（renderChat 会打断流式的逐字渲染）
   try{ saveC(c); }catch(e){}
 }
 

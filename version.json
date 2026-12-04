@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 23:23",
+  "ver": "2026-12-04 23:37",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-04 23:37",
+      "notes": [
+        "修好了生成过程中内容整段蹦出来的情况：图片在后台补传时不再刷新整个界面"
+      ]
+    },
     {
       "ver": "2026-12-04 23:23",
       "notes": [
