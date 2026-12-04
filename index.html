@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 08:49';
+var APP_VERSION='2026-12-04 08:59';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4348,20 +4348,34 @@ async function runStorageDiag(){
     var details = [];
     var totalMsgs = 0;
 
+    // 关键：只记 id / 标题 / 条数，绝不把对话正文和图片留在内存里。
+    // 之前把 70 个对话（1.2 万条消息 + 图片）全塞进内存，扫描完直接闪退。
+    var keyOf = {};
     for(var i=0;i<keys.length;i++){
       var k = String(keys[i]);
       if(k === 'convs') continue;
       var v = null;
       try{ v = await idbGet(k); }catch(e){ continue; }
       if(v && v.id && Array.isArray(v.msgs) && v.msgs.length){
-        if(!found[v.id] || v.msgs.length > (found[v.id].msgs||[]).length) found[v.id] = v;
+        var prev = found[v.id];
+        if(!prev || v.msgs.length > prev._n){
+          found[v.id] = { id:v.id, title:v.title, ts:v.ts, _n:v.msgs.length };
+          keyOf[v.id] = k;
+        }
       } else if(Array.isArray(v)){
-        v.forEach(function(c){
-          if(c && c.id && Array.isArray(c.msgs) && c.msgs.length){
-            if(!found[c.id] || c.msgs.length > (found[c.id].msgs||[]).length) found[c.id] = c;
+        for(var vi = 0; vi < v.length; vi++){
+          var c0 = v[vi];
+          if(c0 && c0.id && Array.isArray(c0.msgs) && c0.msgs.length){
+            var p0 = found[c0.id];
+            if(!p0 || c0.msgs.length > p0._n){
+              found[c0.id] = { id:c0.id, title:c0.title, ts:c0.ts, _n:c0.msgs.length };
+              keyOf[c0.id] = k;
+            }
           }
-        });
+        }
       }
+      v = null;
+      if(i % 30 === 29) await new Promise(function(r){ setTimeout(r, 0); });
     }
 
     // 紧急快照
@@ -4372,7 +4386,7 @@ async function runStorageDiag(){
     }
 
     var recoveredIds = Object.keys(found);
-    recoveredIds.forEach(function(id){ totalMsgs += (found[id].msgs||[]).length; });
+    recoveredIds.forEach(function(id){ totalMsgs += (found[id]._n||0); });
 
     // 当前内存里已有的
     var inMemory = {};
@@ -4409,7 +4423,7 @@ async function runStorageDiag(){
       html += '<div style="font-size:12.5px;color:#666;margin-bottom:12px;max-height:160px;overflow-y:auto">';
       missing.slice(0,20).forEach(function(id){
         var c = found[id];
-        html += '· ' + esc(String(c.title||'无标题').slice(0,20)) + '（' + (c.msgs||[]).length + ' 条）<br>';
+        html += '· ' + esc(String(c.title||'无标题').slice(0,20)) + '（' + (c._n||0) + ' 条）<br>';
       });
       if(missing.length > 20) html += '……还有 ' + (missing.length-20) + ' 个';
       html += '</div>';
@@ -4456,18 +4470,25 @@ async function runStorageDiag(){
       rc.disabled = true; rc.textContent = '正在恢复…';
       var added = 0;
       for(var m=0;m<missing.length;m++){
-        var c = found[missing[m]];
-        c.msgs = c.msgs || [];
-        convs.unshift(c);
+        var idm = missing[m];
+        var full = null;
+        try{ full = await idbGet(keyOf[idm]); }catch(e){ full = null; }
+        if(!full){ await yieldToUI(); continue; }
+        try{ await saveConvRecord(full); }catch(e){}
+        full = null;
         added++;
-        await yieldToUI();
+        rc.textContent = '正在恢复 ' + added + '/' + missing.length + '…';
+        await new Promise(function(r){ setTimeout(r, 0); });
       }
-      convs.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+      // 恢复完直接从存储重建列表，避免把正文塞回内存
+      try{
+        var nm = await fsRead('convs') || {};
+        var arr3 = Object.keys(nm).map(function(k2){ return nm[k2]; })
+                   .filter(function(c2){ return c2 && c2.id; })
+                   .sort(function(a2,b2){ return (b2.ts||0)-(a2.ts||0); });
+        if(arr3.length) convs = arr3;
+      }catch(e){}
       if(typeof saveListNow === 'function') saveListNow();
-      for(var q=0;q<convs.length;q++){
-        try{ await saveConvRecord(convs[q]); }catch(e){}
-        if(q % 10 === 9) await yieldToUI();
-      }
       renderConvs(); renderChat(); updateHeadTitle();
       alert('已恢复 ' + added + ' 个对话');
       try{ document.body.removeChild(mask); }catch(e){}
@@ -8739,6 +8760,14 @@ function pickAnyBackupFile(){
   inp.onchange = function(){
     var f = inp.files && inp.files[0];
     if(!f) return;
+    // 体积保护：一次性读进内存再解析，太大的文件会把 App 撑崩（闪退）
+    if(f.size > 60 * 1024 * 1024){
+      toast('这个文件 ' + Math.round(f.size/1048576) + ' MB，太大了，建议先在电脑上拆分再导入');
+      return;
+    }
+    if(f.size > 25 * 1024 * 1024){
+      toast('文件较大（' + Math.round(f.size/1048576) + ' MB），导入时间会久一点，先别切走');
+    }
     var name = String(f.name || '').toLowerCase();
     if(/\.(mht|mhtml|html|htm)$/.test(name)){
       // 保存下来的网页：从里面挖出对话 JSON
