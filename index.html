@@ -1003,7 +1003,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 09:08';
+var APP_VERSION='2026-12-04 10:02';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -9744,6 +9744,20 @@ setTimeout(function(){
     try{ toast('当前是离线页面：联网后从主站打开一次，历史对话会自动搬过来'); }catch(e){}
   }
 }, 3000);
+// 页面比配置旧时自动刷新一次：用户不用杀后台也能拿到新修复
+try{
+  fetch('version.json?t=' + Date.now(), {cache:'no-store'})
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      var lv = (j && j.ver) || '';
+      if(!lv) return;
+      if(lv !== APP_VERSION && !sessionStorage.getItem('ds_auto_reload_' + lv)){
+        sessionStorage.setItem('ds_auto_reload_' + lv, '1');
+        setTimeout(function(){ location.reload(); }, 900);
+      }
+    }).catch(function(){});
+}catch(e){}
+
 setTimeout(function(){ checkUpdate(false); }, 2500);
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
