@@ -1004,7 +1004,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 10:31';
+var APP_VERSION='2026-12-04 11:19';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1280,6 +1280,23 @@ async function saveConvRecord(c){
   for(var ci = 0; ci < chunks.length; ci++){ await idbSet(base + '#' + ci, chunks[ci]); }
   await idbSet(base, head);
   await clearChunksFor(base, chunks.length);
+
+  // 写完立刻回读校验：头在、分片也读得到，才算真的存住了
+  try{
+    var chk = await idbGet(base);
+    if(!chk || !chk.__chunks){
+      if(typeof showSaveFailBanner === 'function') showSaveFailBanner('写入校验没过');
+      return false;
+    }
+    var lastPart = await idbGet(base + '#' + (chunks.length - 1)).catch(function(){ return null; });
+    if(!lastPart){
+      if(typeof showSaveFailBanner === 'function') showSaveFailBanner('分片没写全');
+      return false;
+    }
+  }catch(e){
+    if(typeof showSaveFailBanner === 'function') showSaveFailBanner(e && e.message);
+    return false;
+  }
   return true;
 }
 
@@ -1332,6 +1349,16 @@ async function loadOlderChunks(c){
 
 async function readConvRecord(key, onProgress){
   var obj = await idbGet(key);
+  // 文件里压根没有这条记录 → 去旧库取一份（只在"完全缺失"时触发，
+  // 不会像之前那样因为分片缺失去读超大对象而把内存撑爆）
+  if(!obj){
+    var legacyOnly = null;
+    try{ legacyOnly = await rawGet(key); }catch(e){ legacyOnly = null; }
+    if(legacyOnly && legacyOnly.msgs && legacyOnly.msgs.length){
+      obj = legacyOnly;
+      try{ saveConvRecord(obj).catch(function(){}); }catch(e){}
+    }
+  }
   // 注意：这里不再自动回读旧库。
   // 旧库里是「整条对话一个对象」，遇到超大对话（几万条消息 + 内嵌图片）
   // 一次读取就会把内存撑爆，表现为"点进去是初始界面，再点就闪退"。
@@ -1418,6 +1445,8 @@ async function fsWrite(key, val){
     return true;
   }
   await F.writeFile({ path:'kv/' + fsSafeName(key) + '.json', data:JSON.stringify(val), directory:'DATA', encoding:'utf8', recursive:true });
+  // 文件存储这条路径以前没调用 markSaveOk，导致「最近保存」永远显示"无记录"
+  markSaveOk();
   return true;
 }
 async function fsRead(key){
@@ -1860,7 +1889,14 @@ function saveC(conv){
     var big = (c.msgs && c.msgs.length > 3000);
     var doWrite = function(){
       saveConvRecord(c).catch(function(err){
-        if(!window.__quotaWarned && warnSaveFailed(err)){ window.__quotaWarned = true; }
+        var isQuota = warnSaveFailed(err);
+        if(isQuota && !window.__quotaWarned){ window.__quotaWarned = true; return; }
+        // 不是空间问题也要让用户知道，否则就是"聊了半天没存下来"
+        showSaveFailBanner(err);
+        // 自动重试一次，很多是临时写入失败
+        setTimeout(function(){
+          saveConvRecord(c).then(function(){ hideSaveFailBanner(); }).catch(function(){});
+        }, 1200);
       });
     };
     if(big){
@@ -1868,7 +1904,7 @@ function saveC(conv){
         _saveQueue[id] = setTimeout(function(){
           _saveQueue[id] = null;
           doWrite();
-        }, 2500);          // 大对话：2.5 秒内的多次改动合并成一次写
+        }, 1200);          // 大对话：1.2 秒内的多次改动合并成一次写
       }
     } else {
       doWrite();
@@ -1898,6 +1934,25 @@ function saveListNow(){
 // 列表只保留元数据，消息体单独存在 conv_<id>
 function listMeta(c){
   return { id:c.id, title:c.title, ts:c.ts, pinned:c.pinned, titleGen:c.titleGen, titleManual:c.titleManual };
+}
+
+// 退出/切后台前：把还没写盘的东西立刻写掉
+// 症状来源：新开对话聊一句就退出，列表还没落盘 → 重开看不到（记录其实在）
+function flushAllSaves(){
+  try{
+    // 1) 取消延后的写入，立即执行
+    for(var k in _saveQueue){
+      if(_saveQueue[k]){ clearTimeout(_saveQueue[k]); _saveQueue[k] = null; }
+    }
+    var c = cur();
+    if(c && c.msgs && c.msgs.length){
+      try{ saveConvRecord(c).catch(function(){}); }catch(e){}
+    }
+    // 2) 列表立刻写
+    try{ saveListNow(); }catch(e){}
+    // 3) 紧急快照兜底（localStorage 是同步写，最可靠）
+    try{ if(typeof emergencySnapshot === 'function') emergencySnapshot(); }catch(e){}
+  }catch(e){}
 }
 
 function saveCurOnly(){
@@ -2668,6 +2723,30 @@ function avImg(kind){
 /* ================= 消息渲染 ================= */
 // 渲染完成后，把占位的图片一个个读出来填上（可视区内才读，省内存）
 // 加载遮罩：显示"正在加载对话 3/12 段…"，白屏时用户不会以为卡死
+// 保存没成功的常驻提示：不弹窗、不打断，但一直在，避免"聊完发现没存下来"
+function showSaveFailBanner(err){
+  try{
+    if(document.getElementById('saveFailBar')) return;
+    var d = document.createElement('div');
+    d.id = 'saveFailBar';
+    d.style.cssText = 'position:fixed;left:8px;right:8px;top:calc(var(--sbh,0px) + 56px);z-index:99995;'+
+      'background:#fff3f3;border:1px solid #ffd0d0;color:#c0392b;border-radius:10px;padding:9px 12px;font-size:12.5px;'+
+      'display:flex;align-items:center;gap:8px;box-shadow:0 6px 18px rgba(0,0,0,.12)';
+    d.innerHTML = '<span style="flex:1">最近的改动没能存进手机存储，请到「数据管理」清理一下</span>'+
+      '<button id="saveFailGo" style="border:0;background:#c0392b;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px">去处理</button>'+
+      '<button id="saveFailX" style="border:0;background:transparent;color:#c0392b;font-size:16px">×</button>';
+    document.body.appendChild(d);
+    var go = document.getElementById('saveFailGo');
+    if(go) go.onclick = function(){ try{ hideSaveFailBanner(); openPanel('data'); }catch(e){} };
+    var x = document.getElementById('saveFailX');
+    if(x) x.onclick = hideSaveFailBanner;
+  }catch(e){}
+}
+function hideSaveFailBanner(){
+  var d = document.getElementById('saveFailBar');
+  if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
 function showLoadMask(title, sub){
   hideLoadMask();
   var d = document.createElement('div');
@@ -6390,7 +6469,7 @@ async function send(text, retryIndex, skipPush){
     c.msgs.push(ai);
   }
   c.ts=Date.now();
-  saveC(); renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
+  saveC(); try{ saveListNow(); }catch(e){} renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
 
 
 
@@ -9900,6 +9979,15 @@ try{
     }).catch(function(){});
 }catch(e){}
 
+// 切后台 / 关页面前强制落盘，避免"聊完退出就没了"
+try{
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'hidden') flushAllSaves();
+  });
+  window.addEventListener('pagehide', flushAllSaves);
+  window.addEventListener('beforeunload', flushAllSaves);
+}catch(e){}
+
 setTimeout(function(){ checkUpdate(false); }, 2500);
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
@@ -10157,6 +10245,22 @@ function showV3Notice(){
         }catch(e){}
       }
       var mainData = await idbGet('convs').catch(function(){ return null; });
+      // 两边列表合并：文件存储里有一份、浏览器旧库里可能还有一份。
+      // 不合并的话，存储模式一旦来回切，用户就会看到"对话时有时无"。
+      try{
+        var legacyList = await rawGet('convs').catch(function(){ return null; });
+        if(Array.isArray(legacyList) && legacyList.length){
+          var m0 = {};
+          (Array.isArray(mainData) ? mainData : []).forEach(function(x){ if(x && x.id) m0[x.id] = x; });
+          legacyList.forEach(function(x){
+            if(!x || !x.id) return;
+            var cur0 = m0[x.id];
+            if(!cur0) { m0[x.id] = { id:x.id, title:x.title, ts:x.ts, pinned:x.pinned }; }
+            else if((x.ts||0) > (cur0.ts||0)) { cur0.ts = x.ts; cur0.title = cur0.title || x.title; }
+          });
+          mainData = Object.keys(m0).map(function(k3){ return m0[k3]; });
+        }
+      }catch(e){}
       // 关键改动：启动时不再把所有对话的正文都读进内存。
       // 以前这里会加载全部对话（有人 5 万条消息），一启动就吃光内存，表现为卡顿和闪退。
       // 现在只用列表元数据；点开某条对话时才读它的正文，读过的留在内存里秒开。
