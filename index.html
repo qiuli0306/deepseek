@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 14:30';
+var APP_VERSION='2026-12-04 15:33';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5972,7 +5972,7 @@ async function testApiKey(){
   var model = S.model || 'deepseek-chat';
   toast('测试中…');
   try{
-    var r = await apiFetch(base + '/chat/completions', {
+    var r = await apiFetch(apiUrl('/chat/completions'), {
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
       body: JSON.stringify({model:model, messages:[{role:'user',content:'hi'}], max_tokens:1, stream:false})
@@ -5984,11 +5984,27 @@ async function testApiKey(){
     else if(r.status===403) toast('Key 没有这个模型的权限 ❌');
     else if(r.status===404) toast('地址或模型名不对 ❌');
     else if(r.status===429) toast('请求太频繁，稍后再试');
-    else toast('失败 '+r.status+'：'+txt.slice(0,60));
+    else{
+      // 把服务端原文带出来：硅基/中转的报错都在这，能直接看出是 key、模型还是地址
+      var brief = '';
+      try{
+        var j = JSON.parse(txt); brief = j.message || j.error && (j.error.message||j.error) || j.msg || '';
+      }catch(e){ brief = ''; }
+      toast('失败 '+r.status+'：'+(String(brief||txt).slice(0,80)));
+    }
   }catch(e){
     var msg = String((e&&e.message)||'');
+    // 中转失败最常见的两种：包太旧（没有本地代理）或地址不通
+    if(/Failed to fetch|NetworkError|Load failed/i.test(msg) && !/^https?:\/\/api\.deepseek\.com/i.test(base) && !syncProxyPort()){
+      toast('这是第三方地址，需要新版安装包才能连（本地代理没就绪），请更新后再试');
+      return;
+    }
     if(msg.indexOf('non ISO-8859-1')>=0) toast('Key 里有中文/全角字符，重新粘贴一次');
-    else toast('连不上服务器，检查 Base URL 和网络');
+    else if(/Failed to fetch|NetworkError/i.test(msg)){
+      // 区分：能不能连到这台服务器（中转站常被 CORS 或域名写错挡住）
+      toast('连不上 ' + base + '（检查地址是否写全、或该服务商是否屏蔽了网页直连）');
+    }
+    else toast('测试失败：' + msg.slice(0,80));
   }
 }
 

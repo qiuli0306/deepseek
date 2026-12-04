@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-04 14:30",
+  "ver": "2026-12-04 15:33",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
-  "apkVer": "3.0.90",
+  "apkVer": "3.0.92",
   "log": [
+    {
+      "ver": "2026-12-04 15:33",
+      "notes": [
+        "「测试连接」会显示具体原因；第三方地址若因安装包过旧连不上，会直接提示更新"
+      ]
+    },
     {
       "ver": "2026-12-04 14:30",
       "notes": [
