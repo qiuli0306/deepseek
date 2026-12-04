@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 21:41';
+var APP_VERSION='2026-12-04 22:20';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3331,6 +3331,9 @@ function renderChat(){
   }
   c.msgs.forEach(function(m,idx){
     if(idx < startIdx) return;
+    // 完全空的消息（没正文、没图、没文件、没思维链）不渲染空气泡，
+    // 数据不动，发送端本来也会跳过它们，继续聊天完全不受影响
+    if(m && !m.content && !(m.images&&m.images.length) && !(m.files&&m.files.length) && !m.reasoning) return;
     if(m.role==='user'){
       h+='<div class="msg user" data-i="'+idx+'">'+
          '<div class="wrapin">'+
@@ -6698,6 +6701,9 @@ async function runCompact(c){
 
   var cc = c._compact;
   var curFrom = (cc && typeof cc.from === 'number') ? cc.from : 0;
+  // 压缩点越界（旧记录 from 比消息总数还大）会让下面的循环零次执行、
+  // 最后 cut<=curFrom 直接放弃，导致对话永不压缩 —— 这里重置掉。
+  if(curFrom >= total) curFrom = 0;
   // 压缩点按 token 算，不能按条数：条数一半可能仍是几十万 token，
   // 那样压完还超标，下一轮又会触发，陷入每轮重写摘要的死循环。
   var target = Math.floor(COMPACT_AT * 0.60);
