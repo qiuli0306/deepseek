@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 15:49';
+var APP_VERSION='2026-12-05 16:14';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -3320,8 +3320,10 @@ function renderChat(){
   if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
   if(!c || !c.msgs || !c.msgs.length){
     welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle();
-    // 标题在、正文读不出来：明确告诉用户，而不是让他看到"初始界面"发懵
-    if(c && c.id && (c.title || '').trim()){
+    // 标题在、正文读不出来：明确告诉用户一次就够了。
+    // 之前每渲染一次就弹一次，切来切去会一直跳，看着像坏了。
+    if(c && c.id && (c.title || '').trim() && !c._emptyToastShown){
+      c._emptyToastShown = 1;
       setTimeout(function(){ toast('这条对话的正文没能读出来，去「数据管理 → 存储诊断」看看'); }, 400);
     }
     return;
@@ -5961,7 +5963,9 @@ async function decideSearchQuery(text, c){
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
       body: JSON.stringify({
-        model: S.model || 'deepseek-flash',
+        // 判定只是一句话的事，用最便宜的模型就够；
+        // 跟着主模型走的话，选 pro 时这次判定也按 pro 计费，纯浪费
+        model: S.fastModel || 'deepseek-flash',
         messages: [
           { role:'system', content:
             '你是搜索判定助手。判断用户这句话是否需要联网查资料。\n\n' +
@@ -7297,8 +7301,9 @@ async function send(text, retryIndex, skipPush){
     }finally{ clearInterval(_idleTimer); }
     if(ai.reasoning) ai.thinkSec=Math.max(1,Math.round((Date.now()-t0)/1000));
     if(!ai.content && !ai.reasoning){
-      // 空回复：先悄悄重试一次（关掉深度思考，避免又空），失败再显示占位
-      if(!ai._retriedEmpty && !window.__emptyRetryLock){
+      // 空回复：短对话才悄悄重试一次（长对话重发一次就是一次全量费用）
+      var _emptySmall = (window.__ctxUsed || 0) < 40000;
+      if(!ai._retriedEmpty && !window.__emptyRetryLock && _emptySmall){
         ai._retriedEmpty = true;
         window.__emptyRetryLock = true;
         ai.content='…';
@@ -7364,7 +7369,10 @@ async function send(text, retryIndex, skipPush){
     try{
       var _aiIdx = c.msgs.indexOf(ai);
       var _tries = c._refuseTries || 0;
-      if(S.unlockOn === true && _aiIdx >= 0 && _tries < 2 && looksLikeRefusal(ai.content)){
+      // 长对话不再自动重发：重试一次就是一次全量计费，
+      // 40 万 token 的对话重试一次可能就烧掉一块钱。短的才自动重试。
+      var _ctxSmall = (window.__ctxUsed || 0) < 40000;
+      if(S.unlockOn === true && _aiIdx >= 0 && _tries < 2 && _ctxSmall && looksLikeRefusal(ai.content)){
         c._refuseTries = _tries + 1;
         c._refusalRetry = true;
         setTimeout(function(){
@@ -8426,7 +8434,11 @@ $('#convs').addEventListener('click',function(e){
   curId=id; closeDrawer(); updateHeadTitle();
   // 正文按需加载：第一次点开读一次，之后留在内存里，再点就是秒开
   var meta = convs.filter(function(x){ return x.id===id; })[0];
-  if(meta && !meta.msgs && meta._fromDb){
+  // 条件是"没有正文"而不是"msgs 是 undefined"：
+  // 之前读不到时被设成空数组，空数组是真值，于是之后每次点开都跳过加载、
+  // 直接显示空白再弹一次提示 —— 表现为同一条对话反复跳提示、永远打不开。
+  var needLoad = !meta || !meta.msgs || !meta.msgs.length;
+  if(meta && needLoad && !meta._emptyConfirmed && meta._fromDb){
     renderConvs();
     showLoadMask('正在加载对话…', meta.title || '');
     (async function(){
@@ -8463,14 +8475,24 @@ $('#convs').addEventListener('click',function(e){
           }
         }catch(e){}
       }
-      if(!ok) meta.msgs = [];
+      if(!ok){
+        // 保持"未加载"状态，下次点开还能再试一次；连续失败 3 次才认定确实没有
+        delete meta.msgs;
+        meta._loadFails = (meta._loadFails || 0) + 1;
+        if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
+      } else {
+        meta._loadFails = 0;
+      }
       hideLoadMask();
       try{ renderChat(); renderConvs(); }catch(e){}
-      if(!ok) toast('这条对话暂时读不出来，可到「存储诊断」找回');
+      if(!ok && !meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话暂时读不出来，可到「存储诊断」找回');
+      }
     })();
     return;
   }
-  if(meta && !meta.msgs){
+  if(meta && (!meta.msgs || !meta.msgs.length) && !meta._emptyConfirmed){
     renderConvs();
     // 加载进度层：白屏最容易让人以为卡死
     showLoadMask('正在加载对话…', meta.title || '');
@@ -8483,16 +8505,26 @@ $('#convs').addEventListener('click',function(e){
         meta._trimDropped = rec._trimDropped;
         if(rec._rp) meta._rp = true;
       } else {
-        meta.msgs = [];
+        delete meta.msgs;
+        meta._loadFails = (meta._loadFails || 0) + 1;
+        if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
       }
       hideLoadMask();
       renderChat(); renderConvs();
-      if(!meta.msgs.length) toast('这条对话的正文没能读出来');
+      if(!meta.msgs && !meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话的正文没能读出来');
+      }
     }).catch(function(){
       hideLoadMask();
-      meta.msgs = [];
+      delete meta.msgs;
+      meta._loadFails = (meta._loadFails || 0) + 1;
+      if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
       renderChat(); renderConvs();
-      toast('这条对话打不开，去「存储诊断」看看');
+      if(!meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话打不开，去「存储诊断」看看');
+      }
     });
     return;
   }
