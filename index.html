@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 18:14';
+var APP_VERSION='2026-12-06 05:35';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1343,6 +1343,23 @@ async function unpackConv(c){
     }
   }
   return c;
+}
+
+// 把某条消息里的 ref: 占位解析成真图数据（就地写回）
+// 图片为了省内存是懒加载的，内存里常常是 ref:hash 而不是真数据。
+// 发送前不解析的话，服务端收到的是占位文字，等于没发图。
+async function hydrateMsgImages(m){
+  if(!m || !m.images || !m.images.length) return false;
+  var changed = false;
+  for(var k = 0; k < m.images.length; k++){
+    var sv = m.images[k];
+    if(typeof sv !== 'string' || sv.indexOf('ref:') !== 0) continue;
+    try{
+      var dd = await resolveImg(sv);
+      if(dd && dd.indexOf('data:') === 0){ m.images[k] = dd; changed = true; }
+    }catch(e){}
+  }
+  return changed;
 }
 
 // 按需读取一张图片（ref:hash → dataURL）
@@ -2261,12 +2278,43 @@ function syncFlush(reason){
 function emergencySnapshot(){
   try{
     var c = cur();
-    if(c && c.id && c.msgs && c.msgs.length){
-      var json = JSON.stringify(c);
-      // 只快照 2MB 以内的对话，避免超出 localStorage 5MB 限制
-      if(json.length < 2 * 1024 * 1024){
-        localStorage.setItem(EM_KEY, json);
+    if(!c || !c.id || !c.msgs || !c.msgs.length) return;
+    // 长对话先用条数快速判断：直接存尾部，绝不做全量 stringify。
+    // 这类对话动辄几百 KB 到几 MB，stringify 一次会卡住主线程（发消息时尤其明显）。
+    if(c.msgs.length > 300){
+      var _t2 = c.msgs.slice(-80);
+      var _s2 = { id:c.id, title:c.title||'', ts:c.ts||Date.now(), msgs:_t2, __tailOnly:true, __total:c.msgs.length };
+      var _j2 = JSON.stringify(_s2);
+      if(_j2.length < 4 * 1024 * 1024){
+        localStorage.setItem(EM_KEY, _j2);
+        localStorage.setItem(EM_KEY + '_at', String(Date.now()));
       }
+      return;
+    }
+    // 全量放得下就存全量（恢复时最省事）
+    var full = JSON.stringify(c);
+    if(full.length < 2 * 1024 * 1024){
+      localStorage.setItem(EM_KEY, full);
+      localStorage.setItem(EM_KEY + '_at', String(Date.now()));
+      return;
+    }
+    // 放不下（长对话）就只存最近 80 条。
+    // 以前这里直接整段跳过，结果长对话退后台时只剩异步写，
+    // 进程一被杀，刚聊的那几句就没了 —— 这就是"新聊的几句丢了"。
+    // 尾部快照只补消息、不整体替换，所以不会把前面的历史冲掉。
+    var tail = c.msgs.slice(-80);
+    var snap = {
+      id: c.id,
+      title: c.title || '',
+      ts: c.ts || Date.now(),
+      msgs: tail,
+      __tailOnly: true,
+      __total: c.msgs.length
+    };
+    var js2 = JSON.stringify(snap);
+    if(js2.length < 4 * 1024 * 1024){
+      localStorage.setItem(EM_KEY, js2);
+      localStorage.setItem(EM_KEY + '_at', String(Date.now()));
     }
   }catch(e){}
 }
@@ -4799,6 +4847,24 @@ async function finishImport(conv, close, setMsg){
     convs.sort(function(a,b){ return (b.ts||0) - (a.ts||0); });
   }
   await saveConvRecord(conv).catch(function(){});
+  // 同样要写进数据库，否则导入后一退出重进就按"库里没有"处理
+  if(DB_ON && conv.id){
+    try{
+      await dbPutConv(conv);
+      conv._fromDb = true;
+      conv.__dbSaved = 0;
+      var _B2 = 500;
+      for(var _bi2 = 0; _bi2 < conv.msgs.length; _bi2 += _B2){
+        var _p2 = conv.msgs.slice(_bi2, _bi2 + _B2).map(msgToRow);
+        var _r2 = await DBAPI.appendMsgs({ convId:String(conv.id), msgsJson:JSON.stringify(_p2) });
+        if(!_r2 || !_r2.ok) break;
+        await new Promise(function(r){ setTimeout(r, 0); });
+      }
+      var _c2 = await DBAPI.getMsgs({ convId:String(conv.id), limit:1, offset:0 }).catch(function(){ return null; });
+      conv.__dbSaved = (_c2 && typeof _c2.total === 'number') ? _c2.total : 0;
+      conv._dbn = conv.__dbSaved;
+    }catch(e){}
+  }
   saveListNow();
   renderConvs(); updateHeadTitle();
   var _st = window.__shareImgStat;
@@ -6684,6 +6750,14 @@ async function ensureImgFileIds(c){
 
       if(m.imgFileIds[k]) continue;
       var src = m.images[k];
+      // 懒加载留下的 ref: 占位先解析成真数据，否则这里会整段跳过，
+      // 历史图片永远拿不到 file_id，发出去就只剩占位文字。
+      if(typeof src === 'string' && src.indexOf('ref:') === 0){
+        try{
+          var _dd = await resolveImg(src);
+          if(_dd && _dd.indexOf('data:') === 0){ m.images[k] = _dd; src = _dd; }
+        }catch(e){}
+      }
       if(typeof src !== 'string' || src.indexOf('data:image') !== 0) continue;
       if(Date.now() - _t0 > 15000) return;
       var fid = await uploadImageAsFile(src);
@@ -7287,6 +7361,9 @@ async function send(text, retryIndex, skipPush){
   }
   c.ts=Date.now();
   saveC(); try{ saveListNow(); }catch(e){}
+  // 用户这句话立刻同步存一份快照（localStorage 同步写，返回即落盘）。
+  // 以前只靠"退后台"那一次，事件没送到就白搭；这里消息一产生就有兜底。
+  try{ if(typeof emergencySnapshot === 'function') emergencySnapshot(); }catch(e){}
   // 用户这句话的同步落盘放到 600ms 后（不阻塞发送），避免长对话把按钮卡住
   try{ setTimeout(function(){ syncFlush('user-send'); }, 600); }catch(e){}
   renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
@@ -7354,6 +7431,12 @@ async function send(text, retryIndex, skipPush){
       try{ console.warn('search failed:', (e && e.message) || e); }catch(e2){}
     }
   }
+  // 发送前把最后一条消息里的 ref: 占位解析成真图数据。
+  // 不解析的话 buildMessages 只能写成占位文字，AI 等于没收到图。
+  try{
+    var _lm = c.msgs[c.msgs.length - 1];
+    if(_lm && _lm.images && _lm.images.length) await hydrateMsgImages(_lm);
+  }catch(e){}
   var _msgs=buildMessages(c);
   if(!_searchCtx && window.__searchFailed){
     window.__searchFailed = false;
@@ -9937,7 +10020,28 @@ async function importFromJsonFile(file){
     if(!c.ts) c.ts = Date.now();
     if(existIds[c.id]){ skipped++; continue; }
     if(!Array.isArray(c.msgs) || !c.msgs.length) continue;
+    // ① 本地文件先存一份（数据库万一写不进去，还能从这里读回来）
     await saveConvRecord(c).catch(function(){});
+    // ② 再写进数据库。这一步以前漏了：只写文件不写库，
+    //    导入的对话在库里是空的，一退出重进就按"库里没有"处理，看起来像丢了。
+    if(DB_ON && c.id){
+      try{
+        await dbPutConv(c);
+        c._fromDb = true;
+        c.__dbSaved = 0;
+        // 分批写：一次扔几千条给原生容易超时，500 条一批最稳
+        var _BATCH = 500;
+        for(var _bi = 0; _bi < c.msgs.length; _bi += _BATCH){
+          var _part = c.msgs.slice(_bi, _bi + _BATCH).map(msgToRow);
+          var _rr = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(_part) });
+          if(!_rr || !_rr.ok) break;
+          await new Promise(function(r){ setTimeout(r, 0); });
+        }
+        var _chk = await DBAPI.getMsgs({ convId:String(c.id), limit:1, offset:0 }).catch(function(){ return null; });
+        c.__dbSaved = (_chk && typeof _chk.total === 'number') ? _chk.total : 0;
+        c._dbn = c.__dbSaved;
+      }catch(e){}
+    }
     convs.unshift(c);
     existIds[c.id] = true;
     added++;
@@ -11354,7 +11458,14 @@ function showV3Notice(){
       if(Array.isArray(mainData)) all = all.concat(mainData);
       if(Array.isArray(cached)) all = all.concat(cached);
       if(Array.isArray(recovered)) all = all.concat(recovered);
-      if(em && em.id && Array.isArray(em.msgs)) all = all.concat([em]);
+      // 尾部快照（__tailOnly）不能参与下面的整体合并：
+      // 它的"最后一条消息时间"最新，会被选中当成整条对话，结果只剩那 80 条。
+      // 单独拿出来，等合并完再把新增的消息补进去。
+      var emTail = null;
+      if(em && em.id && Array.isArray(em.msgs)){
+        if(em.__tailOnly) emTail = em;
+        else all = all.concat([em]);
+      }
 
       if(all.length){
         var map={};
@@ -11387,6 +11498,32 @@ function showV3Notice(){
         }
         all.forEach(mergeConv);
         convs.forEach(mergeConv);
+        // 把尾部快照里"比现有最后一条更新"的消息补回去（只追加，不替换）
+        if(emTail && map[emTail.id] && Array.isArray(map[emTail.id].msgs)){
+          try{
+            var _tm = map[emTail.id].msgs;
+            var _lastTs = 0;
+            var _lastRole = '';
+            for(var _ti = _tm.length - 1; _ti >= 0; _ti--){
+              if(_tm[_ti] && _tm[_ti].ts){ _lastTs = _tm[_ti].ts; _lastRole = _tm[_ti].role || ''; break; }
+            }
+            var _added = 0;
+            for(var _ei = 0; _ei < emTail.msgs.length; _ei++){
+              var _em2 = emTail.msgs[_ei];
+              if(!_em2 || !_em2.ts) continue;
+              // 严格比现有最后一条新，才追加；同一秒的用角色区分，避免重复
+              if(_em2.ts > _lastTs || (_em2.ts === _lastTs && (_em2.role || '') !== _lastRole && _added === 0)){
+                _tm.push(_em2);
+                _added++;
+              }
+            }
+            // 补完清掉快照，避免下次又加一遍
+            if(_added){
+              try{ localStorage.removeItem(EM_KEY); localStorage.removeItem(EM_KEY + '_at'); }catch(e){}
+              window.__rescuedTail = _added;
+            }
+          }catch(e){}
+        }
         // 列表元数据（无 msgs）也要保留，不能因为还没有正文就过滤掉——
         // 否则没加载过正文的对话会集体"消失"，只显示碰巧带 msgs 的那条
         convs = Object.keys(map).map(function(k){ return map[k]; })
