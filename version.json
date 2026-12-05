@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-05 14:22",
+  "ver": "2026-12-05 15:49",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-05 15:49",
+      "notes": [
+        "导入备份文件的体积上限放宽了：zip 包可以到 1GB，别的格式可以到 150MB",
+        "大文件处理时会提示先别切走，等它读完"
+      ]
+    },
     {
       "ver": "2026-12-05 14:22",
       "notes": [

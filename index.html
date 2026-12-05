@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 14:22';
+var APP_VERSION='2026-12-05 15:49';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -9714,13 +9714,19 @@ function pickAnyBackupFile(){
   inp.onchange = function(){
     var f = inp.files && inp.files[0];
     if(!f) return;
-    // 体积保护：一次性读进内存再解析，太大的文件会把 App 撑崩（闪退）
-    if(f.size > 60 * 1024 * 1024){
-      toast('这个文件 ' + Math.round(f.size/1048576) + ' MB，太大了，建议先在电脑上拆分再导入');
+    // 体积上限分两种：
+    // · .zip 是按条目切片读的（只解压需要的那个），几百 MB 也不会撑爆，给到 1GB；
+    // · .json / .mht / .html 要整份读进内存，给太高会闪退，所以按 150MB 卡。
+    var _nameLow0 = String(f.name || '').toLowerCase();
+    var _isZip0 = /\.zip$/.test(_nameLow0);
+    var _cap = _isZip0 ? 1024 * 1024 * 1024 : 150 * 1024 * 1024;
+    if(f.size > _cap){
+      toast('这个文件 ' + Math.round(f.size/1048576) + ' MB，超过上限 ' +
+        Math.round(_cap/1048576) + ' MB。可以先在电脑上按日期拆小一点再导入');
       return;
     }
     if(f.size > 25 * 1024 * 1024){
-      toast('文件较大（' + Math.round(f.size/1048576) + ' MB），导入时间会久一点，先别切走');
+      toast('文件较大（' + Math.round(f.size/1048576) + ' MB），正在处理，先别切走');
     }
     var name = String(f.name || '').toLowerCase();
     if(/\.(mht|mhtml|html|htm)$/.test(name)){
