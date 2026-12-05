@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <!-- 安全策略：只允许本页脚本，阻止外部脚本注入（防轻量劫持） -->
 <!-- 只放行 51.la 的统计脚本域名，其它外部脚本仍然禁止（防轻量劫持） -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http://127.0.0.1:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; object-src 'none'; base-uri 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https: http://127.0.0.1:*; connect-src 'self' https: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:*; script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://sdk.51.la; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self';">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
 <meta name="theme-color" content="#0d0d0d">
 <meta name="mobile-web-app-capable" content="yes">
@@ -35,7 +35,9 @@ body[data-theme="light"]{
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%;overflow:hidden}
-#bgLayer{position:fixed;top:0;left:0;right:0;bottom:0;z-index:0;pointer-events:none;
+/* 高度用锁定值：键盘弹起时视口变矮，如果还按 bottom:0 铺，
+   background:cover 就会整张缩小（用户看到"壁纸缩小了"） */
+#bgLayer{position:fixed;top:0;left:0;right:0;bottom:auto;height:var(--vph,100vh);z-index:0;pointer-events:none;
   background:var(--bg-img,none) center/cover no-repeat;
   background-color:var(--bg-color,transparent);
   opacity:var(--bg-alpha,1);
@@ -179,6 +181,9 @@ input,textarea{font-family:inherit;color:inherit;font-size:inherit}
   transition:opacity .16s,transform .16s}
 .jumpbottom.on{opacity:1;pointer-events:auto;transform:none}
 .jumpbottom:active{transform:scale(.94)}
+@keyframes dspin{to{transform:rotate(360deg)}}
+/* 等待时的状态小字（"正在准备图片 2/5…"） */
+.pending-note{font-size:12px;color:var(--fg3);margin-top:6px;letter-spacing:.2px}
 .tools{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:12px;color:var(--fg2);min-width:0}
 .tools .l{display:flex;align-items:center;gap:6px;min-width:0;flex:0 1 auto;overflow:hidden}
 .tools .r{display:flex;align-items:center;gap:12px;flex:0 0 auto;margin-left:auto}
@@ -876,6 +881,19 @@ body[data-theme="dark"] .uq-s{color:#ccc}
 // 这样用第三方中转 API 时才不会被 WebView 的跨域限制拦住。
 (function(){
   try{ if(window.Capacitor) window.__isNativeApp = true; }catch(e){}
+  // 全屏由原生在 load() 里完成（和 2.2 一样）。
+  // 这里只做一件事：把状态栏高度写进 --sbh，让内容自己让开；拿不到就不动。
+  try{
+    var P = window.Capacitor && Capacitor.Plugins;
+    if(P && P.DsBridge && P.DsBridge.enableEdgeToEdge){
+      P.DsBridge.enableEdgeToEdge().then(function(r){
+        if(r && r.applied && r.statusBarDp > 0){
+          document.documentElement.style.setProperty('--sbh', r.statusBarDp + 'px');
+        }
+      }).catch(function(){});
+    }
+  }catch(e){}
+
   try{
     var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
     if(B && B.proxyPort){
@@ -990,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-03 13:43';
+var APP_VERSION='2026-12-05 16:14';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1133,11 +1151,14 @@ function rawGet(key){
 }
 function rawAllKeys(){
   return idbOpenDB().then(function(db){
-    return new Promise(function(res){
+    return new Promise(function(res, rej){
       var tx = db.transaction('kv','readonly');
       var rq = tx.objectStore('kv').getAllKeys();
       rq.onsuccess = function(){ res(rq.result||[]); };
-      rq.onerror = function(){ res([]); };
+      // 读不出来就报错，绝不能当成"这条对话不存在"——
+      // 之前这里返回空数组，导致部分机型被误判成新用户，历史对话全部看不见
+      rq.onerror = function(){ rej(new Error('idb-read')); };
+      tx.onabort = function(){ rej(new Error('idb-abort')); };
     });
   });
 }
@@ -1225,6 +1246,23 @@ async function saveConvRecord(c){
   if(!c) return false;
   var base = 'conv_' + (c.id || 'cur');
   var ms = c.msgs || [];
+
+  // 只载入了尾部时（__tailFrom>0），绝不能把内存里的这段当全部写回去，
+  // 否则前面的几万条会被截掉——就是"长对话新聊的几句也不见了"的原因。
+  // 做法：只把「本次新产生的消息」追加到增量文件，原记录不动。
+  if((c.__tailFrom || 0) > 0){
+    var saved = (c.__savedCount == null) ? c.msgs.length : c.__savedCount;
+    if(c.msgs.length > saved){
+      var addMsgs = c.msgs.slice(saved);
+      var seq = Date.now();
+      try{
+        await idbSet(base + '#d' + seq, addMsgs);
+        c.__savedCount = c.msgs.length;
+      }catch(e){ return false; }
+    }
+    try{ markSaveOk(); }catch(e){}
+    return true;
+  }
   // ① 图片外置：同一张图只写一次（按内容哈希去重）
   var puts = [];
   for(var i = 0; i < ms.length; i++){
@@ -1258,48 +1296,135 @@ async function saveConvRecord(c){
   var head = {};
   for(var k2 in packed){ if(k2 !== 'msgs') head[k2] = packed[k2]; }
   head.__chunks = chunks.length;
-  await idbSet(base, head);
+  // 顺序很重要：先写全部分片，最后才写头部。
+  // 反过来的话，分片写到一半中断，头部还在，就会出现"列表有标题、点进去空白"。
   for(var ci = 0; ci < chunks.length; ci++){ await idbSet(base + '#' + ci, chunks[ci]); }
+  await idbSet(base, head);
   await clearChunksFor(base, chunks.length);
+
+  // 写完立刻回读校验：头在、分片也读得到，才算真的存住了
+  try{
+    var chk = await idbGet(base);
+    if(!chk || !chk.__chunks){
+      if(typeof showSaveFailBanner === 'function') showSaveFailBanner('写入校验没过');
+      return false;
+    }
+    var lastPart = await idbGet(base + '#' + (chunks.length - 1)).catch(function(){ return null; });
+    if(!lastPart){
+      if(typeof showSaveFailBanner === 'function') showSaveFailBanner('分片没写全');
+      return false;
+    }
+  }catch(e){
+    if(typeof showSaveFailBanner === 'function') showSaveFailBanner(e && e.message);
+    return false;
+  }
   return true;
 }
 
 async function unpackConv(c){
+  // 不再在这里把图片全部读成 base64：
+  // 一条几百张图的剧情对话会把内存撑爆，表现为"点进去就闪退"。
+  // 图片保持 ref:<hash> 占位，等真正渲染到那张图时再按需读出来。
   if(!c || !c.msgs) return c;
   for(var i = 0; i < c.msgs.length; i++){
-    var im = c.msgs[i].images || [];
-    if(!im.length) continue;
-    var out = [];
-    for(var j = 0; j < im.length; j++){
-      var v = im[j];
-      if(typeof v === 'string' && v.indexOf('ref:') === 0){
-        var got = null;
-        try{ got = await idbGet('img:' + v.slice(4)); }catch(e){}
-        if(got) out.push(got);
-      } else if(v){ out.push(v); }
+    var im = c.msgs[i].images;
+    if(im && im.length){
+      // 去掉空位，保留 ref: 占位
+      c.msgs[i].images = im.filter(function(v){ return !!v; });
     }
-    c.msgs[i].images = out;
   }
   return c;
 }
 
-async function readConvRecord(key){
+// 按需读取一张图片（ref:hash → dataURL）
+var _imgMem = {};
+async function resolveImg(src){
+  if(!src) return '';
+  if(src.indexOf('ref:') !== 0) return src;
+  var h = src.slice(4);
+  if(_imgMem[h]) return _imgMem[h];
+  try{
+    var got = await idbGet('img:' + h);
+    if(got){ _imgMem[h] = got; return got; }
+  }catch(e){}
+  return '';
+}
+
+// 往上加载更早的消息（从分片里读，不清空已载入的）
+async function loadOlderChunks(c){
+  if(!c || !c.id) return false;
+  var key = 'conv_' + c.id;
+  var from = c.__tailFrom;
+  if(from == null || from <= 0) return false;
+  var got = 0;
+  var newFrom = from;
+  for(var i = from - 1; i >= 0 && got < 800; i--){
+    var part = null;
+    try{ part = await idbGet(key + '#' + i); }catch(e){}
+    if(part && part.length){ c.msgs = part.concat(c.msgs); got += part.length; newFrom = i; }
+    if(got >= 800) break;
+  }
+  c.__tailFrom = newFrom;
+  return got > 0;
+}
+
+async function readConvRecord(key, onProgress){
   var obj = await idbGet(key);
+  // 文件里压根没有、或者有头但分片是空的 → 去旧库取一份。
+  // 加了自限：一旦因为读旧库把 App 撑崩过，就不再自动读（避免反复闪退）。
+  var needLegacy = (!obj) || (obj && obj.__chunks && !(obj.msgs && obj.msgs.length));
+  if(needLegacy && !localStorage.getItem('ds_no_legacy_read')){
+    var legacyOnly = null;
+    try{ legacyOnly = await rawGet(key); }catch(e){ legacyOnly = null; }
+    try{ localStorage.setItem('ds_legacy_read_at', String(Date.now())); }catch(e){}
+    if(legacyOnly && legacyOnly.msgs && legacyOnly.msgs.length){
+      obj = legacyOnly;
+      try{ saveConvRecord(obj).catch(function(){}); }catch(e){}
+    }
+  }
+  // 注意：这里不再自动回读旧库。
+  // 旧库里是「整条对话一个对象」，遇到超大对话（几万条消息 + 内嵌图片）
+  // 一次读取就会把内存撑爆，表现为"点进去是初始界面，再点就闪退"。
+  // 需要从旧库找回时，走「数据管理 → 存储诊断」手动处理。
   if(!obj) return null;
   if(obj.__chunks){
     _chunkCount[key] = obj.__chunks;
+    // 只从尾部往前读，够 TAIL_MSGS 就停：
+    // 几条上万消息的对话一次性全读进内存，打开就闪退。
+    var TAIL_MSGS = 2000;
     var all = [];
-    for(var i = 0; i < obj.__chunks; i++){
+    var fromIdx = obj.__chunks;
+    if(onProgress) try{ onProgress(0, obj.__chunks); }catch(e){}
+    for(var i = obj.__chunks - 1; i >= 0; i--){
       var part = null;
       try{ part = await idbGet(key + '#' + i); }catch(e){}
-      if(part) all = all.concat(part);
+      if(part){ all = part.concat(all); fromIdx = i; }
+      if(onProgress) try{ onProgress(obj.__chunks - i, obj.__chunks); }catch(e){}
+      if(all.length >= TAIL_MSGS) break;
     }
-    obj.msgs = all;
-    delete obj.__chunks;
+    obj.__tailFrom = fromIdx;
+    if(!all.length){
+      // 分片全空：只保留空结果，交给「存储诊断」处理，绝不在这里读旧库
+      obj.msgs = all; delete obj.__chunks;
+    } else {
+      // 追加型增量（部分载入时只把新增的消息单独存成 conv_x#d*）
+      try{
+        var dk = await fsKeys().catch(function(){ return []; });
+        var dkeys = dk.filter(function(k2){ return String(k2).indexOf(key + '#d') === 0; }).sort();
+        for(var di = 0; di < dkeys.length; di++){
+          var dm = null;
+          try{ dm = await idbGet(dkeys[di]); }catch(e){}
+          if(Array.isArray(dm) && dm.length) all = all.concat(dm);
+        }
+      }catch(e){}
+      obj.msgs = all;
+      delete obj.__chunks;
+    }
   } else {
     _chunkCount[key] = 0;
   }
   await unpackConv(obj);
+  try{ if((obj.__tailFrom || 0) > 0) obj.__savedCount = (obj.msgs || []).length; }catch(e){}
   return obj;
 }
 
@@ -1354,6 +1479,8 @@ async function fsWrite(key, val){
     return true;
   }
   await F.writeFile({ path:'kv/' + fsSafeName(key) + '.json', data:JSON.stringify(val), directory:'DATA', encoding:'utf8', recursive:true });
+  // 文件存储这条路径以前没调用 markSaveOk，导致「最近保存」永远显示"无记录"
+  markSaveOk();
   return true;
 }
 async function fsRead(key){
@@ -1381,6 +1508,149 @@ async function fsDel(key){
     return true;
   }catch(e){ return false; }
 }
+/* ============ 本地数据库（SQLite）适配层 ============
+   一条消息一行，只追加不重写。JSON 文件那套保留作为兜底，不删除。 */
+var DBAPI = null;
+var DB_ON = false;
+
+function dbPlugin(){
+  try{ return (window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsDb) || null; }catch(e){ return null; }
+}
+
+async function dbInit(){
+  DBAPI = dbPlugin();
+  if(!DBAPI) { DB_ON = false; return false; }
+  try{
+    var r = await DBAPI.ping();
+    DB_ON = !!(r && r.ok);
+  }catch(e){ DB_ON = false; }
+  return DB_ON;
+}
+
+function msgToRow(m){
+  var o = { role:m.role || 'assistant', content:String(m.content||''), ts:m.ts || Date.now() };
+  if(m.reasoning) o.reasoning = m.reasoning;
+  if(m.images && m.images.length) o.images = JSON.stringify(m.images);
+  if(m.files && m.files.length) o.files = JSON.stringify(m.files);
+  var extra = {};
+  if(m.think) extra.think = true;
+  if(m.thinkSec) extra.thinkSec = m.thinkSec;
+  if(m.shown != null) extra.shown = m.shown;
+  if(m.model) extra.model = m.model;
+  if(Object.keys(extra).length) o.extra = JSON.stringify(extra);
+  return o;
+}
+
+function rowToMsg(r){
+  var m = { role:r.role, content:r.content || '' };
+  if(r.reasoning) m.reasoning = r.reasoning;
+  if(r.images){ try{ m.images = JSON.parse(r.images); }catch(e){} }
+  if(r.files){ try{ m.files = JSON.parse(r.files); }catch(e){} }
+  if(r.extra){
+    try{
+      var ex = JSON.parse(r.extra);
+      if(ex.think) m.think = true;
+      if(ex.thinkSec) m.thinkSec = ex.thinkSec;
+      if(ex.shown != null) m.shown = ex.shown;
+      if(ex.model) m.model = ex.model;
+    }catch(e){}
+  }
+  if(r.ts) m.ts = r.ts;
+  return m;
+}
+
+// 写：新增或更新一条对话的元数据
+async function dbPutConv(c){
+  if(!DB_ON || !c || !c.id) return false;
+  try{
+    var ex = {};
+    if(c._compact) ex.compact = c._compact;
+    if(typeof c._trimDropped === 'number') ex.trimDropped = c._trimDropped;
+    if(c._rp) ex.rp = true;
+    await DBAPI.putConv({
+      id:String(c.id), title:c.title || '', ts:c.ts || Date.now(), pinned:!!c.pinned,
+      extra: Object.keys(ex).length ? JSON.stringify(ex) : ''
+    });
+    return true;
+  }catch(e){ return false; }
+}
+
+// 写：追加新消息（只发增量，绝不重写历史）
+async function dbAppendMsgs(c, fromIndex){
+  if(!DB_ON || !c || !c.id) return false;
+  try{
+    var start = (fromIndex == null) ? 0 : fromIndex;
+    var part = (c.msgs || []).slice(start).map(msgToRow);
+    if(!part.length) return true;
+    var r = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(part) });
+    return !!(r && r.ok);
+  }catch(e){ return false; }
+}
+
+// 读：分页取消息
+async function dbGetMsgs(convId, limit, offset){
+  if(!DB_ON) return null;
+  try{
+    var r = await DBAPI.getMsgs({ convId:String(convId), limit:limit||300, offset:offset||0 });
+    if(!r || !r.ok) return null;
+    return { msgs:(r.msgs||[]).map(rowToMsg), total:r.total||0 };
+  }catch(e){ return null; }
+}
+
+async function dbListConvs(){
+  if(!DB_ON) return null;
+  try{
+    var r = await DBAPI.listConvs();
+    if(!r || !r.ok) return null;
+    return (r.convs || []).map(function(x){
+      var o = { id:x.id, title:x.title || '(无标题)', ts:x.ts || 0, pinned:!!x.pinned, _dbn:x.n || 0, _fromDb:true };
+      if(x.extra){
+        try{
+          var ex = JSON.parse(x.extra);
+          if(ex.compact) o._compact = ex.compact;
+          if(typeof ex.trimDropped === 'number') o._trimDropped = ex.trimDropped;
+          if(ex.rp) o._rp = true;
+        }catch(e){}
+      }
+      return o;
+    });
+  }catch(e){ return null; }
+}
+
+// 列表为空（或明显少于实际文件）时，从对话文件反推列表，把画面救回来。
+// 场景：列表文件写失败/丢了，但对话文件都还在 —— 用户会以为"数据全没了"。
+async function rebuildListFromFiles(){
+  if(!_fsMode || !_fsApi) return 0;
+  try{
+    var keys = await fsKeys();
+    var convKeys = keys.filter(function(k){
+      return String(k).indexOf('conv_') === 0 && String(k).indexOf('#') < 0;
+    });
+    if(!convKeys.length) return 0;
+    var have = {};
+    (convs || []).forEach(function(c){ if(c && c.id) have[c.id] = 1; });
+    var added = 0;
+    for(var i = 0; i < convKeys.length; i++){
+      var id = String(convKeys[i]).slice(5);
+      if(have[id]) continue;
+      try{
+        var head = await fsRead('conv_' + id);
+        if(head && head.id){
+          convs.push({ id:head.id, title:head.title || '(无标题)', ts:head.ts || 0,
+                       pinned:head.pinned || false });
+          added++;
+        }
+      }catch(e){}
+      if(i % 20 === 19) await new Promise(function(r){ setTimeout(r, 0); });
+    }
+    if(added){
+      try{ saveListNow(); }catch(e){}
+      renderConvs();
+    }
+    return added;
+  }catch(e){ return 0; }
+}
+
 async function fsKeys(){
   var F = _fsApi, out = [];
   try{
@@ -1507,7 +1777,49 @@ async function initStorageBackend(){
   if(!_fsApi){ _fsMode = false; return { mode:'idb' }; }
   var done = false;
   try{ done = await fsMigrated(); }catch(e){}
-  if(done){ _fsMode = true; return { mode:'fs', migrated:true }; }
+  if(done){
+    _fsMode = true;
+    // 自愈：文件模式下一旦发现"一条对话都没有"，回头查旧库。
+    // 有就强制重搬一遍——之前误判成新用户的机型，靠这一步把历史对话找回来。
+    try{
+      // 对比两边：旧库里有、文件里没有 → 说明搬家不完整，逐条补搬
+      var oldKeys = null;
+      try{ oldKeys = await rawAllKeys(); }catch(e){ oldKeys = null; }
+      if(oldKeys){
+        var oldConvs = oldKeys.filter(function(k){
+          var s2 = String(k);
+          return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
+        });
+        if(oldConvs.length){
+          var meta0 = {};
+          try{ meta0 = await fsRead('convs') || {}; }catch(e){ meta0 = {}; }
+          var missing = oldConvs.filter(function(k){
+            var id = String(k).slice(5);
+            return !meta0[id];
+          });
+          if(missing.length){
+            window.__rescued = missing.length;
+            var okAll = true;
+            for(var mi = 0; mi < missing.length; mi++){
+              try{
+                var objM = await readLegacyConvFull(missing[mi]);
+                if(objM && objM.msgs) await saveConvRecord(objM);
+                else okAll = false;
+              }catch(e){ okAll = false; }
+            }
+            window.__rescuedOk = okAll;
+            // 合并列表元数据，标记为已搬
+            try{
+              var lm = await fsRead('convs') || {};
+              for(var mk in meta0){ if(!lm[mk]) lm[mk] = meta0[mk]; }
+              await fsWrite('convs', lm);
+            }catch(e){}
+          }
+        }
+      }
+    }catch(e){}
+    return { mode:'fs', migrated:true };
+  }
 
   if(!isPrimaryOrigin()){
     // 走的是兜底页（连不上主站时）：数据目录照用，但绝不写死搬家标记，
@@ -1516,16 +1828,24 @@ async function initStorageBackend(){
     window.__needMigrateHint = true;
     return { mode:'fs', offline:true };
   }
-  var legacy = [];
-  try{ legacy = await rawAllKeys(); }catch(e){}
+  var legacy = null;
+  try{ legacy = await rawAllKeys(); }catch(e){ legacy = null; }
+  if(legacy === null){
+    // 旧库读不出来：宁可继续用 IndexedDB，也不要当成新用户把数据藏起来
+    _fsMode = false;
+    return { mode:'idb', readFailed:true };
+  }
   var legacyConvs = legacy.filter(function(k){
     var s2 = String(k);
     return s2.indexOf('conv_') === 0 && s2.indexOf('#') < 0;
   });
   if(!legacyConvs.length){
-    // 全新用户：直接开文件存储，不用搬
+    // 全新用户：直接开文件存储，同时直接启用数据库（新对话一出生就进新存储）
     _fsMode = true;
     await fsMarkMigrated({ convs:0, failed:0, src:'fresh' });
+    try{
+      if(await dbInit()){ localStorage.setItem('ds_db_mode', '1'); }
+    }catch(e){}
     return { mode:'fs', fresh:true };
   }
   try{
@@ -1738,13 +2058,67 @@ function warnSaveFailed(err){
   return false;
 }
 // 只写当前对话（发消息、切对话走这条，绝不重写整表）
+// 正在写的对话记录：同一个对话的写入串行化，避免并发写把文件写坏
+var _saveQueue = {};
+// 数据库模式下的镜像落盘：合并写，避免频繁重写
+var _mirrorTimers = {};
+function scheduleMirrorToJson(c){
+  if(!c || !c.id) return;
+  if(_mirrorTimers[c.id]) return;
+  _mirrorTimers[c.id] = setTimeout(function(){
+    _mirrorTimers[c.id] = null;
+    try{ saveConvRecord(c).catch(function(){}); }catch(e){}
+  }, 2000);
+}
+
 function saveC(conv){
   try{
-    // 传了对象就存那个（用于抽屉里操作非当前对话），没传还是存当前对话
     var c = conv || cur();
-    if(c) saveConvRecord(c).catch(function(err){
-      if(!window.__quotaWarned && warnSaveFailed(err)){ window.__quotaWarned = true; }
-    });
+    if(!c) { scheduleListSave(); return; }
+    var id = c.id;
+    // 新存储：只把新增的消息追加进数据库（不重写历史），元数据单独更新
+    // 同时保留一份 JSON 副本：数据库万一写失败，退出后还能从文件恢复
+    if(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1')){
+      try{ scheduleMirrorToJson(c); }catch(e){}
+      var prev = (c.__dbSaved == null) ? (c.msgs ? c.msgs.length : 0) : c.__dbSaved;
+      dbAppendMsgs(c, prev).then(function(ok){
+        if(ok){
+          c.__dbSaved = c.msgs.length;
+        }else{
+          // 数据库写失败 → 立刻用 JSON 兜底，绝不能让这条只留在内存里
+          try{ saveConvRecord(c).catch(function(){}); }catch(e){}
+        }
+      }).catch(function(){
+        try{ saveConvRecord(c).catch(function(){}); }catch(e){}
+      });
+      dbPutConv(c).catch(function(){});
+      scheduleListSave();
+      return;
+    }
+    // 超大对话（每条消息很多）不再每次都整条重写：延后合并写，避免卡住界面
+    var big = (c.msgs && c.msgs.length > 3000);
+    var doWrite = function(){
+      saveConvRecord(c).catch(function(err){
+        var isQuota = warnSaveFailed(err);
+        if(isQuota && !window.__quotaWarned){ window.__quotaWarned = true; return; }
+        // 不是空间问题也要让用户知道，否则就是"聊了半天没存下来"
+        showSaveFailBanner(err);
+        // 自动重试一次，很多是临时写入失败
+        setTimeout(function(){
+          saveConvRecord(c).then(function(){ hideSaveFailBanner(); }).catch(function(){});
+        }, 1200);
+      });
+    };
+    if(big){
+      if(!_saveQueue[id]){
+        _saveQueue[id] = setTimeout(function(){
+          _saveQueue[id] = null;
+          doWrite();
+        }, 1200);          // 大对话：1.2 秒内的多次改动合并成一次写
+      }
+    } else {
+      doWrite();
+    }
   }catch(e){}
   scheduleListSave();
 }
@@ -1761,6 +2135,14 @@ function scheduleListSave(){
 }
 function saveListNow(){
   if(!_loaded) return;
+  // 保护：内存里一条都没有、但存储里本来有 → 不写空列表（会把所有对话"藏起来"）
+  try{
+    if(!convs.length && window.__hadConvs){
+      if(typeof toast === 'function') toast('列表暂时是空的，先不覆盖原有记录');
+      return;
+    }
+    if(convs.length) window.__hadConvs = true;
+  }catch(e){}
   try{
     idbSet('convs', convs.map(listMeta)).catch(function(err){
       if(!warnSaveFailed(err)) toast('保存失败：'+errName(err));
@@ -1772,6 +2154,25 @@ function listMeta(c){
   return { id:c.id, title:c.title, ts:c.ts, pinned:c.pinned, titleGen:c.titleGen, titleManual:c.titleManual };
 }
 
+// 退出/切后台前：把还没写盘的东西立刻写掉
+// 症状来源：新开对话聊一句就退出，列表还没落盘 → 重开看不到（记录其实在）
+function flushAllSaves(){
+  try{
+    // 1) 取消延后的写入，立即执行
+    for(var k in _saveQueue){
+      if(_saveQueue[k]){ clearTimeout(_saveQueue[k]); _saveQueue[k] = null; }
+    }
+    var c = cur();
+    if(c && c.msgs && c.msgs.length){
+      try{ saveConvRecord(c).catch(function(){}); }catch(e){}
+    }
+    // 2) 列表立刻写
+    try{ saveListNow(); }catch(e){}
+    // 3) 紧急快照兜底（localStorage 是同步写，最可靠）
+    try{ if(typeof emergencySnapshot === 'function') emergencySnapshot(); }catch(e){}
+  }catch(e){}
+}
+
 function saveCurOnly(){
   try{ var c=cur(); if(c) saveConvRecord(c).catch(function(){}); }catch(e){}
 }
@@ -1779,6 +2180,47 @@ function saveCurOnly(){
 // 紧急快照：切后台/关页面前用 localStorage 同步兜底
 // 原因：IndexedDB 写入是异步的，页面卸载时可能来不及完成，导致最后几条消息丢失
 var EM_KEY = 'dsclone_emergency';
+// 同步落盘：localStorage 是同步 API，调用即写入。
+// Android 大退（从最近任务划掉/系统杀进程）不会触发 visibilitychange/pagehide，
+// 异步写盘来不及，所以每轮回复结束必须同步存一份。
+var _syncFlushLock = false;
+function syncFlush(reason){
+  if(_syncFlushLock) return;
+  _syncFlushLock = true;
+  try{
+    var c = cur();
+    if(c && c.id && c.msgs && c.msgs.length){
+      // 尽量存全量；太大就存尾部（用字符数粗略估计，绝不全量 JSON.stringify——
+      // 长对话 stringify 会阻塞主线程，正是流式输出卡顿的元凶）
+      var all = c.msgs;
+      var partial = false;
+      var _lenEst = 0, _cutAt = 0;
+      for(var _si = c.msgs.length - 1; _si >= 0; _si--){
+        _lenEst += ((c.msgs[_si].content || '').length + (c.msgs[_si].reasoning || '').length);
+        if(_lenEst > 2 * 1024 * 1024 && c.msgs.length - _si > 600){
+          _cutAt = _si + 1; partial = true; break;
+        }
+      }
+      if(partial) all = c.msgs.slice(_cutAt);
+      var slim = {
+        id:c.id, title:c.title||'', ts:c.ts||Date.now(),
+        msgs: all,
+        _compact: c._compact || null,
+        _trimDropped: c._trimDropped || 0,
+        __partial: partial
+      };
+      var json = JSON.stringify(slim);
+      if(json.length < 3 * 1024 * 1024){
+        localStorage.setItem(EM_KEY, json);
+        localStorage.setItem(EM_KEY + '_at', String(Date.now()));
+      }
+    }
+    // 列表也同步存一份（新对话没进列表的话，重进就看不到）
+    try{ localStorage.setItem(CK, JSON.stringify(convs.map(listMeta))); }catch(e){}
+  }catch(e){}
+  finally{ _syncFlushLock = false; }
+}
+
 function emergencySnapshot(){
   try{
     var c = cur();
@@ -1796,6 +2238,10 @@ function emergencySnapshot(){
 document.addEventListener('visibilitychange', function(){ if(document.hidden){ saveC(); emergencySnapshot(); } });
 window.addEventListener('pagehide', function(){ saveC(); emergencySnapshot(); });
 function toast(m){
+  // 防止把对象直接弹出来变成 [object Object]
+  if(m && typeof m === 'object'){
+    m = String(m.message || m.error || m.msg || JSON.stringify(m));
+  }
   var el=$('#toast'); el.textContent=m; el.classList.add('on');
   clearTimeout(el._t); el._t=setTimeout(function(){ el.classList.remove('on'); },1800);
 }
@@ -2008,7 +2454,8 @@ function titleOf(c){ return (c&&c.title) ? c.title : (uiLang()==='zh'?'新对话
 /* ================= 顶栏标题 ================= */
 function updateHeadTitle(){
   var c=cur();
-  $('#headTitle').textContent = (c && c.msgs.length) ? c.title : '';
+  // msgs 可能是 undefined（正文还没按需加载），不能直接 .length
+  $('#headTitle').textContent = (c && c.msgs && c.msgs.length) ? c.title : '';
 }
 
 /* ---------- 长按 AI 消息 ---------- */
@@ -2397,7 +2844,9 @@ function renderConvs(reset){
   if(reset) window.__convLimit = 60;
   if(!convs.length){ box.innerHTML='<div class="empty-tip">'+t('empty')+'</div>'; updateMultiBar(); return; }
   var now=Date.now();
-  var list=convs.slice().sort(function(a,b){ return b.ts-a.ts; });
+  // 单条数据异常不能拖垮整个列表（否则会出现"只显示一条"）
+  var list=(convs||[]).filter(function(c){ return c && typeof c==='object' && c.id; })
+              .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
   if(searchQ){
     var q=searchQ.toLowerCase();
     list=list.filter(function(c){
@@ -2534,6 +2983,278 @@ function avImg(kind){
 }
 
 /* ================= 消息渲染 ================= */
+// 渲染完成后，把占位的图片一个个读出来填上（可视区内才读，省内存）
+// 加载遮罩：显示"正在加载对话 3/12 段…"，白屏时用户不会以为卡死
+// 保存没成功的常驻提示：不弹窗、不打断，但一直在，避免"聊完发现没存下来"
+function showSaveFailBanner(err){
+  try{
+    if(document.getElementById('saveFailBar')) return;
+    var d = document.createElement('div');
+    d.id = 'saveFailBar';
+    d.style.cssText = 'position:fixed;left:8px;right:8px;top:calc(var(--sbh,0px) + 56px);z-index:99995;'+
+      'background:#fff3f3;border:1px solid #ffd0d0;color:#c0392b;border-radius:10px;padding:9px 12px;font-size:12.5px;'+
+      'display:flex;align-items:center;gap:8px;box-shadow:0 6px 18px rgba(0,0,0,.12)';
+    d.innerHTML = '<span style="flex:1">最近的改动没能存进手机存储，请到「数据管理」清理一下</span>'+
+      '<button id="saveFailGo" style="border:0;background:#c0392b;color:#fff;border-radius:8px;padding:6px 10px;font-size:12px">去处理</button>'+
+      '<button id="saveFailX" style="border:0;background:transparent;color:#c0392b;font-size:16px">×</button>';
+    document.body.appendChild(d);
+    var go = document.getElementById('saveFailGo');
+    if(go) go.onclick = function(){ try{ hideSaveFailBanner(); openPanel('data'); }catch(e){} };
+    var x = document.getElementById('saveFailX');
+    if(x) x.onclick = hideSaveFailBanner;
+  }catch(e){}
+}
+function hideSaveFailBanner(){
+  var d = document.getElementById('saveFailBar');
+  if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
+// 迁移进度条：把现有对话搬进本地数据库，边搬边显示进度
+function showMigrateBar(total){
+  var d = document.createElement('div');
+  d.id = 'migMask';
+  d.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:22px';
+  d.innerHTML =
+    '<div style="background:#fff;border-radius:16px;padding:20px;width:100%;max-width:330px;color:#222">'+
+      '<div style="font-size:16px;font-weight:700;margin-bottom:6px">正在把数据搬到新存储</div>'+
+      '<div style="font-size:12.5px;color:#888;line-height:1.6;margin-bottom:14px">搬的过程中请不要退出，旧数据不会删。</div>'+
+      '<div style="height:8px;background:#eef1f6;border-radius:99px;overflow:hidden">'+
+        '<div id="migBar" style="height:100%;width:0%;background:#4d6bfe;transition:width .25s"></div>'+
+      '</div>'+
+      '<div id="migTxt" style="font-size:12px;color:#666;margin-top:8px">0 / ' + (total||0) + '</div>'+
+    '</div>';
+  document.body.appendChild(d);
+}
+function setMigrateProgress(done, total, label){
+  var bar = document.getElementById('migBar');
+  var txt = document.getElementById('migTxt');
+  var pct = total ? Math.round(done * 100 / total) : 0;
+  if(bar) bar.style.width = pct + '%';
+  if(txt) txt.textContent = (label || (done + ' / ' + total)) + '（' + pct + '%）';
+}
+function hideMigrateBar(){
+  var d = document.getElementById('migMask');
+  if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
+// ===== 后台静默迁移：新存储自动启用，不打扰用户 =====
+var _bgMigRunning = false;
+
+function bgMigDoneIds(){
+  try{ return JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){ return []; }
+}
+function bgMigMark(id){
+  try{
+    var a = bgMigDoneIds();
+    if(a.indexOf(id) < 0){ a.push(id); if(a.length > 2000) a = a.slice(-2000); localStorage.setItem('ds_db_migrated', JSON.stringify(a)); }
+  }catch(e){}
+}
+
+// 顶部细进度条（不挡操作）
+function bgBar(show, pct, text){
+  var el = document.getElementById('bgMigBar');
+  if(!show){ if(el) try{ el.parentNode.removeChild(el); }catch(e){} return; }
+  if(!el){
+    el = document.createElement('div');
+    el.id = 'bgMigBar';
+    el.style.cssText = 'position:fixed;left:0;right:0;top:0;height:2px;z-index:99996;background:transparent';
+    el.innerHTML = '<div id="bgMigFill" style="height:100%;width:0%;background:#4d6bfe;transition:width .3s"></div>';
+    document.body.appendChild(el);
+  }
+  var f = document.getElementById('bgMigFill');
+  if(f) f.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  if(text){ try{ console.log('[migrate]', text); }catch(e){} }
+}
+
+// 每次启动最多搬 N 条，搬不完下次继续（可续传）
+async function migrateInBackground(budget){
+  if(_bgMigRunning) return;
+  if(!await dbInit()) return;
+  if(localStorage.getItem('ds_db_mode') === '1') return;
+  // 续传：已搬过的记在 localStorage，按 id 跳过；
+  // 用户中途切走/杀掉也不会重头来，下次接着搬剩下的。
+  var _done = bgMigDoneIds();
+  var todo = (convs || []).filter(function(c){
+    return c && c.id && !c._fromDb && _done.indexOf(String(c.id)) < 0;
+  });
+  if(!todo.length){
+    // 没有要搬的（或都搬完了）→ 直接启用新存储
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    return;
+  }
+  _bgMigRunning = true;
+  var limit = Math.min(todo.length, budget || 15);
+  for(var i = 0; i < limit; i++){
+    var meta = todo[i];
+    bgBar(true, Math.round(i * 100 / limit));
+    try{
+      var rec = await readConvRecord('conv_' + meta.id);
+      if(rec && rec.msgs && rec.msgs.length){
+        await dbPutConv({ id:rec.id, title:rec.title || meta.title || '', ts:rec.ts || meta.ts || 0,
+                          pinned:!!rec.pinned, extra:'' });
+        await dbAppendMsgs(rec, 0);
+      }
+      bgMigMark(meta.id);
+    }catch(e){ /* 失败不标记，下次还会再试 */ }
+    // 让出主线程，避免界面卡顿
+    await new Promise(function(r){ setTimeout(r, 30); });
+  }
+  var left = (convs || []).filter(function(c){
+    return c && c.id && !c._fromDb && bgMigDoneIds().indexOf(String(c.id)) < 0;
+  }).length;
+  bgBar(left ? true : false, 100);
+  if(!left){
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    bgBar(false);
+    toast('已自动升级存储方式，之后聊天更稳');
+  }else{
+    setTimeout(function(){ bgBar(false); }, 1500);
+  }
+  _bgMigRunning = false;
+}
+
+// 把现有对话搬进数据库
+async function migrateToDb(){
+  // 已启用 → 修复模式：补搬"库里为空/漏搬"的对话
+  if(localStorage.getItem('ds_db_mode') === '1'){
+    if(!await dbInit()){ toast('新存储不可用，请先更新安装包'); return; }
+    var _done = bgMigDoneIds();
+    var _need = (convs || []).filter(function(c){
+      return c && c.id && (c._dbn === 0 || _done.indexOf(String(c.id)) < 0);
+    });
+    if(!_need.length){ toast('检查完毕，没有需要补的对话'); return; }
+    showMigrateBar(_need.length);
+    var okN2 = 0;
+    for(var i2 = 0; i2 < _need.length; i2++){
+      setMigrateProgress(i2, _need.length, '正在补第 ' + (i2+1) + ' 条');
+      try{
+        var rec2 = await readConvRecord('conv_' + _need[i2].id);
+        if(rec2 && rec2.msgs && rec2.msgs.length){
+          await dbPutConv({ id:rec2.id, title:rec2.title || _need[i2].title || '', ts:rec2.ts || _need[i2].ts || 0, pinned:!!rec2.pinned, extra:'' });
+          await DBAPI.replaceMsgs({ convId:String(rec2.id), msgsJson:JSON.stringify(rec2.msgs.map(msgToRow)) });
+          _need[i2]._fromDb = true;
+          _need[i2]._dbn = rec2.msgs.length;
+          _need[i2].__dbSaved = rec2.msgs.length;
+          okN2++;
+        }
+      }catch(e){}
+      if(i2 % 3 === 2) await new Promise(function(r){ setTimeout(r, 0); });
+    }
+    setMigrateProgress(_need.length, _need.length, '完成');
+    await new Promise(function(r){ setTimeout(r, 300); });
+    hideMigrateBar();
+    var dl3 = await dbListConvs();
+    if(dl3 && dl3.length){ convs = dl3; renderConvs(); }
+    toast('已修复 ' + okN2 + ' 条对话');
+    return;
+  }
+
+  // 未启用 → 全量迁移
+  if(!await dbInit()){
+    var cap = !!(window.Capacitor);
+    var hasPlug = !!(window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsDb);
+    if(cap && !hasPlug){
+      var v = window.__apkVer || '旧版';
+      toast('需要安装新版安装包才能用（当前 ' + v + '），装完再点这里');
+    } else {
+      toast('当前是网页版，装 App 后才能用这个功能');
+    }
+    return;
+  }
+  var _done0 = bgMigDoneIds();
+  var list = (convs || []).filter(function(c){ return c && c.id && _done0.indexOf(String(c.id)) < 0; });
+  if(!list.length){
+    try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+    toast('已经是最新存储，无需再搬');
+    return;
+  }
+  showMigrateBar(list.length);
+  var okN = 0, failN = 0;
+  for(var i = 0; i < list.length; i++){
+    var meta = list[i];
+    setMigrateProgress(i, list.length, '正在搬第 ' + (i+1) + ' 条');
+    try{
+      var rec = null;
+      if(meta._fromDb){
+        okN++;
+      } else {
+        rec = await readConvRecord('conv_' + meta.id);
+        if(rec && rec.msgs && rec.msgs.length){
+          await dbPutConv({ id:rec.id, title:rec.title || meta.title || '', ts:rec.ts || meta.ts || 0, pinned:!!rec.pinned });
+          await dbAppendMsgs(rec, 0);
+          okN++;
+        } else {
+          failN++;
+        }
+      }
+    }catch(e){ failN++; }
+    if(i % 3 === 2) await new Promise(function(r){ setTimeout(r, 0); });
+  }
+  setMigrateProgress(list.length, list.length, '完成');
+  try{ localStorage.setItem('ds_db_mode', '1'); }catch(e){}
+  await new Promise(function(r){ setTimeout(r, 400); });
+  hideMigrateBar();
+  toast('已搬 ' + okN + ' 条' + (failN ? ('，' + failN + ' 条读不出来') : ''));
+  try{
+    var dl = await dbListConvs();
+    if(dl && dl.length){ convs = dl; renderConvs(); }
+  }catch(e){}
+  // 迁移完，当前正在看的对话要重新读一遍（标记对齐，否则接着发消息会 append 空）
+  try{
+    if(curId){
+      var cc = getConv(curId);
+      if(cc && cc._fromDb && !cc.msgs){
+        var re = await dbGetMsgs(curId, 2000, Math.max(0, (cc._dbn||0) - 2000));
+        if(re && re.msgs){ cc.msgs = re.msgs; cc.__dbSaved = re.msgs.length; }
+        renderChat();
+      }
+    }
+  }catch(e){}
+}
+
+function showLoadMask(title, sub){
+  hideLoadMask();
+  var d = document.createElement('div');
+  d.id = 'loadMask';
+  d.style.cssText = 'position:fixed;inset:0;z-index:99997;background:var(--bg,#fff);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px';
+  d.innerHTML = '<div style="width:26px;height:26px;border:3px solid rgba(77,107,254,.25);border-top-color:#4d6bfe;border-radius:50%;animation:dspin .8s linear infinite"></div>'+
+    '<div id="loadMaskTxt" style="font-size:14px;color:#666">'+esc(title||'正在加载…')+'</div>'+
+    (sub ? '<div style="font-size:12px;color:#aaa;max-width:70%;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(sub)+'</div>' : '');
+  // 点击遮罩可以直接关掉，避免"点哪都没反应"
+  d.onclick = function(){ hideLoadMask(); };
+  document.body.appendChild(d);
+  // 保险：最多盖 6 秒（之前 12 秒太长，用户会以为死机）
+  clearTimeout(window.__loadMaskT);
+  window.__loadMaskT = setTimeout(function(){ hideLoadMask(); }, 6000);
+}
+function setLoadMask(txt){
+  var el = document.getElementById('loadMaskTxt');
+  if(el && txt) el.textContent = txt;
+}
+function hideLoadMask(){
+  var d = document.getElementById('loadMask');
+  if(d) try{ d.parentNode.removeChild(d); }catch(e){}
+}
+
+function hydrateImages(root){
+  try{
+    var nodes = (root || document).querySelectorAll('img[data-ref]');
+    if(!nodes.length) return;
+    var i = 0;
+    function next(){
+      if(i >= nodes.length) return;
+      var el = nodes[i++];
+      if(el.dataset.done) { next(); return; }
+      el.dataset.done = '1';
+      resolveImg('ref:' + el.dataset.ref).then(function(d){
+        if(d){ el.src = d; el.classList.remove('imgload'); }
+        setTimeout(next, 0);
+      }).catch(function(){ setTimeout(next, 0); });
+    }
+    next();
+  }catch(e){}
+}
+
 function imgsHtml(list){
   if(!list||!list.length) return '';
   var key = 'imgs' + Math.random().toString(36).slice(2,9);
@@ -2541,7 +3262,9 @@ function imgsHtml(list){
   else window.__imgSets = {};
   window.__imgSets[key] = list.slice();
   return '<div class="imgs">'+list.map(function(src,i){
-    return '<img src="'+src+'" data-view="'+key+'" data-vi="'+i+'" alt="">';
+    var isRef = (typeof src === 'string' && src.indexOf('ref:') === 0);
+    return '<img '+(isRef ? 'data-ref="'+src.slice(4)+'" src=""' : 'src="'+src+'"')+
+           ' data-view="'+key+'" data-vi="'+i+'" alt=""'+(isRef?' class="imgload"':'')+'>';
   }).join('')+'</div>';
 }
 function filesHtml(list){
@@ -2569,7 +3292,7 @@ function icons(){
 function thinkHtml(m){
   if(!m.think) return '';
   if(!m.reasoning) return '';
-  var isLast = cur() && cur().msgs[cur().msgs.length-1]===m;
+  var isLast = cur() && cur().msgs && cur().msgs[cur().msgs.length-1]===m;
   var open = isLast && busy;
   var sec = m.thinkSec ? '（用时 '+m.thinkSec+' 秒）' : '';
   return '<details class="think"'+(open?' open':'')+'><summary>已深度思考'+sec+'</summary><div class="in">'+esc(m.reasoning)+'</div></details>';
@@ -2592,9 +3315,19 @@ var CHAT_PAGE = 30;
 var FOLD_CHARS = 4000;
 function renderChat(){
   setTimeout(function(){ try{ renderMath(document.getElementById('msgs')); }catch(e){} }, 30);
+  setTimeout(function(){ try{ hydrateImages(document.getElementById('msgs')||document); }catch(e){} }, 40);
   var c=cur(), msgs=$('#msgs'), welcome=$('#welcome');
   if(c && c.id !== window.__chatCurId){ window.__chatCurId = c.id; window.__chatLimit = CHAT_PAGE; }
-  if(!c||!c.msgs.length){ welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle(); return; }
+  if(!c || !c.msgs || !c.msgs.length){
+    welcome.style.display=''; msgs.innerHTML=''; updateHeadTitle();
+    // 标题在、正文读不出来：明确告诉用户一次就够了。
+    // 之前每渲染一次就弹一次，切来切去会一直跳，看着像坏了。
+    if(c && c.id && (c.title || '').trim() && !c._emptyToastShown){
+      c._emptyToastShown = 1;
+      setTimeout(function(){ toast('这条对话的正文没能读出来，去「数据管理 → 存储诊断」看看'); }, 400);
+    }
+    return;
+  }
   welcome.style.display='none';
   var ic=icons(), h='';
   // 长对话分页：只渲染最近 CHAT_LIMIT 条，避免上百条全量重绘卡顿
@@ -2605,6 +3338,12 @@ function renderChat(){
   }
   c.msgs.forEach(function(m,idx){
     if(idx < startIdx) return;
+    // 完全空的消息（没正文、没图、没文件、没思维链）不渲染空气泡，
+    // 数据不动，发送端本来也会跳过它们，继续聊天完全不受影响。
+    // 但「正在流式生成中的最后一条」content 暂时也是空的，必须保留显示三个点，
+    // 否则 paint 找不到 DOM 节点，逐字渲染就断了（表现成蹦一大段）。
+    var _streamingTail = busy && idx === c.msgs.length - 1;
+    if(!_streamingTail && m && !m.content && !(m.images&&m.images.length) && !(m.files&&m.files.length) && !m.reasoning) return;
     if(m.role==='user'){
       h+='<div class="msg user" data-i="'+idx+'">'+
          '<div class="wrapin">'+
@@ -2635,7 +3374,10 @@ function renderChat(){
     } else if(parts && parts.length){
       inner = parts.map(function(pp){ return '<div class="bubble">'+md(cleanOut(pp))+'</div>'; }).join('');
     } else if(streaming && !m.content){
-      inner = '<span class="dots"><i></i><i></i><i></i></span>';
+      // 等待时给一句进度，免得用户以为卡住又重发
+      var _note = (m && m.pendingNote) ? String(m.pendingNote) : '';
+      inner = '<span class="dots"><i></i><i></i><i></i></span>'+
+              (_note ? '<div class="pending-note">'+esc(_note)+'</div>' : '');
     } else if(S.waifu && S.chatStyle==='bubble' && m.segs){
       inner = '';
     } else {
@@ -2733,7 +3475,31 @@ function renderChat(){
   msgs.innerHTML=h;
   var cm = document.getElementById('chatMore');
   if(cm){
-    cm.onclick = function(){
+    cm.onclick = async function(){
+      // 数据库对话：按 offset 往前翻
+      try{
+        if(c && c._fromDb && (c.__dbOffset || 0) > 0){
+          var from = Math.max(0, c.__dbOffset - 800);
+          var got6 = await dbGetMsgs(c.id, c.__dbOffset - from, from);
+          if(got6 && got6.msgs && got6.msgs.length){
+            c.msgs = got6.msgs.concat(c.msgs);
+            c.__dbOffset = from;
+            // 这些消息本来就在数据库里，同步"已存条数"，避免下次保存重复写入
+            if(c.__dbSaved != null) c.__dbSaved = c.msgs.length;
+            renderChat();
+            return;
+          }else{
+            c.__dbOffset = 0;
+          }
+        }
+      }catch(e){}
+      // 先看存储里还有没有更早的，有就补进来（内存里只有最近的一段）
+      try{
+        if(c && (c.__tailFrom || 0) > 0){
+          var gotMore = await loadOlderChunks(c);
+          if(gotMore){ renderChat(); return; }
+        }
+      }catch(e){}
       window.__chatLimit = (window.__chatLimit || CHAT_PAGE) + CHAT_PAGE;
       var sc = $('#scroll');
       var keep = sc ? sc.scrollHeight : 0;
@@ -2743,7 +3509,7 @@ function renderChat(){
   }
   scrollBottom(true);
 }
-function isLastMsg(c,m){ return c.msgs[c.msgs.length-1]===m; }
+function isLastMsg(c,m){ return c && c.msgs && c.msgs[c.msgs.length-1]===m; }
 var autoScroll=true;
 function scrollBottom(force){
   var el=$('#scroll');
@@ -3369,18 +4135,77 @@ function parseAnyTs(v){
 // 通过本地代理抓取任意网址的文本。
 // 浏览器直接 fetch 会被对方 CORS 拦住，走 127.0.0.1 的本地代理就没这个限制。
 // 端口可能因为启动时机没拿到，这里可以随时再取一次
+// 同步取端口：优先 window.__proxyPort（原生注入），其次 DSApp.proxyPort()（同步接口）
+function syncProxyPort(){
+  try{
+    if(window.__proxyPort) return window.__proxyPort;
+    if(window.DSApp && window.DSApp.proxyPort){
+      var p = window.DSApp.proxyPort();
+      if(p > 0){ window.__proxyPort = p; return p; }
+    }
+  }catch(e){}
+  return 0;
+}
+
 function ensureProxyPort(){
   return new Promise(function(resolve){
     if(window.__proxyPort){ resolve(window.__proxyPort); return; }
     try{
       var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
       if(!B || !B.proxyPort){ resolve(0); return; }
-      B.proxyPort().then(function(r){
-        if(r && r.port){ window.__proxyPort = r.port; resolve(r.port); }
-        else { window.__proxyErr = (r && r.error) || '端口没拿到'; resolve(0); }
-      }).catch(function(e){ window.__proxyErr = String(e && e.message || e); resolve(0); });
+      // 端口可能还没 bind 完：最多重试 5 次（共约 2.5 秒）
+      var _try = 0;
+      (function loop(){
+        _try++;
+        B.proxyPort().then(function(r){
+          if(r && r.port){ window.__proxyPort = r.port; resolve(r.port); return; }
+          if(_try < 5){ setTimeout(loop, 500); return; }
+          window.__proxyErr = (r && r.error) || '端口没拿到';
+          resolve(0);
+        }).catch(function(e){
+          if(_try < 5){ setTimeout(loop, 500); return; }
+          window.__proxyErr = String(e && e.message || e);
+          resolve(0);
+        });
+      })();
     }catch(e){ resolve(0); }
   });
+}
+
+// 在 App 里 window.open 是无效的，必须交给原生用系统浏览器打开
+function openExternal(url){
+  var B = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.DsBridge;
+  if(B && B.openUrl){
+    B.openUrl({ url: url }).catch(function(){ showLinkPanel(url); });
+    return;
+  }
+  // 老版本 App 的 WebView 打不开外部链接 → 直接把链接给用户自己点
+  showLinkPanel(url);
+}
+
+// 兜底面板：显示链接 + 一键复制（所有版本都能用）
+function showLinkPanel(url){
+  var old = document.getElementById('linkPanelMask');
+  if(old) try{ old.parentNode.removeChild(old); }catch(e){}
+  var mask = document.createElement('div');
+  mask.id = 'linkPanelMask';
+  mask.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.66);display:flex;align-items:center;justify-content:center;padding:20px';
+  mask.innerHTML =
+    '<div style="background:#fff;border-radius:18px;padding:20px 18px;max-width:346px;width:100%;color:#222">'+
+      '<div style="font-size:16px;font-weight:700;margin-bottom:6px">复制链接去浏览器下载</div>'+
+      '<div style="font-size:12.5px;color:#888;line-height:1.65;margin-bottom:10px">这个版本还不能直接跳转，复制下面的链接，粘贴到浏览器打开就能下载。</div>'+
+      '<div id="linkPanelUrl" style="font-size:11.5px;color:#4d6bfe;background:#f4f6ff;border-radius:10px;padding:10px;word-break:break-all;line-height:1.6;max-height:96px;overflow:auto">'+ esc(url) +'</div>'+
+      '<button id="linkPanelCopy" style="width:100%;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-top:12px">复制链接</button>'+
+      '<button id="linkPanelClose" style="width:100%;padding:11px;border:0;border-radius:12px;background:#f1f3f6;color:#666;font-size:14px;margin-top:8px">关闭</button>'+
+    '</div>';
+  document.body.appendChild(mask);
+  mask.querySelector('#linkPanelCopy').onclick = function(){
+    copyText(url);
+    this.textContent = '已复制，去浏览器粘贴';
+  };
+  mask.querySelector('#linkPanelClose').onclick = function(){
+    try{ mask.parentNode.removeChild(mask); }catch(e){}
+  };
 }
 
 function proxyGetText(url){
@@ -4242,20 +5067,42 @@ async function runStorageDiag(){
     var details = [];
     var totalMsgs = 0;
 
+    // 关键：只记 id / 标题 / 条数，绝不把对话正文和图片留在内存里。
+    // 之前把 70 个对话（1.2 万条消息 + 图片）全塞进内存，扫描完直接闪退。
+    var keyOf = {};
+    var skippedBig = 0;
     for(var i=0;i<keys.length;i++){
       var k = String(keys[i]);
       if(k === 'convs') continue;
+      // 先看大小：超大记录读进来就会把内存撑爆（闪退），直接跳过并报告
+      try{
+        if(_fsMode && _fsApi && _fsApi.stat){
+          var st = await _fsApi.stat({ path:String(k), directory:'DATA' }).catch(function(){ return null; });
+          if(st && st.size && st.size > 6 * 1024 * 1024){ skippedBig++; continue; }
+        }
+      }catch(e){}
       var v = null;
       try{ v = await idbGet(k); }catch(e){ continue; }
       if(v && v.id && Array.isArray(v.msgs) && v.msgs.length){
-        if(!found[v.id] || v.msgs.length > (found[v.id].msgs||[]).length) found[v.id] = v;
+        var prev = found[v.id];
+        if(!prev || v.msgs.length > prev._n){
+          found[v.id] = { id:v.id, title:v.title, ts:v.ts, _n:v.msgs.length };
+          keyOf[v.id] = k;
+        }
       } else if(Array.isArray(v)){
-        v.forEach(function(c){
-          if(c && c.id && Array.isArray(c.msgs) && c.msgs.length){
-            if(!found[c.id] || c.msgs.length > (found[c.id].msgs||[]).length) found[c.id] = c;
+        for(var vi = 0; vi < v.length; vi++){
+          var c0 = v[vi];
+          if(c0 && c0.id && Array.isArray(c0.msgs) && c0.msgs.length){
+            var p0 = found[c0.id];
+            if(!p0 || c0.msgs.length > p0._n){
+              found[c0.id] = { id:c0.id, title:c0.title, ts:c0.ts, _n:c0.msgs.length };
+              keyOf[c0.id] = k;
+            }
           }
-        });
+        }
       }
+      v = null;
+      if(i % 30 === 29) await new Promise(function(r){ setTimeout(r, 0); });
     }
 
     // 紧急快照
@@ -4266,12 +5113,23 @@ async function runStorageDiag(){
     }
 
     var recoveredIds = Object.keys(found);
-    recoveredIds.forEach(function(id){ totalMsgs += (found[id].msgs||[]).length; });
+    recoveredIds.forEach(function(id){ totalMsgs += (found[id]._n||0); });
 
     // 当前内存里已有的
     var inMemory = {};
     convs.forEach(function(c){ inMemory[c.id] = true; });
     var missing = recoveredIds.filter(function(id){ return !inMemory[id]; });
+
+    // 旧库（浏览器 IndexedDB）里还有多少条：当前若是文件模式，这里往往是数据真正在的地方
+    var legacyIds = [];
+    try{
+      var rawK = await rawAllKeys();
+      for(var rk = 0; rk < rawK.length; rk++){
+        var ks2 = String(rawK[rk]);
+        if(ks2.indexOf('conv_') !== 0 || ks2.indexOf('#') >= 0) continue;
+        legacyIds.push(ks2.slice(5));
+      }
+    }catch(e){}
 
     // 列表索引里的条数
     var listData = null;
@@ -4283,7 +5141,13 @@ async function runStorageDiag(){
     html += '本地数据库里的对话：<b style="color:#4d6bfe">' + recoveredIds.length + '</b> 个<br>';
     html += '消息总数：<b>' + totalMsgs.toLocaleString() + '</b> 条<br>';
     html += '列表记录：<b>' + listCount + '</b> 条<br>';
-    html += '当前显示的：<b>' + convs.length + '</b> 个';
+    html += '当前显示的：<b>' + convs.length + '</b> 个<br>';
+    html += '浏览器旧库里的对话：<b style="color:' + (legacyIds.length? '#1e8e3e':'#888') + '">' + legacyIds.length + '</b> 个';
+    if(skippedBig) html += '<br>超大对话（本次未扫描）：<b style="color:#d93025">' + skippedBig + '</b> 个';
+    try{
+      var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
+      if(emptyDb) html += '<br>新存储里为空的对话：<b style="color:#d93025">' + emptyDb + '</b> 个（会自动补回来）';
+    }catch(e){}
     html += '</div>';
 
     if(missing.length > 0){
@@ -4291,13 +5155,16 @@ async function runStorageDiag(){
       html += '<div style="font-size:12.5px;color:#666;margin-bottom:12px;max-height:160px;overflow-y:auto">';
       missing.slice(0,20).forEach(function(id){
         var c = found[id];
-        html += '· ' + esc(String(c.title||'无标题').slice(0,20)) + '（' + (c.msgs||[]).length + ' 条）<br>';
+        html += '· ' + esc(String(c.title||'无标题').slice(0,20)) + '（' + (c._n||0) + ' 条）<br>';
       });
       if(missing.length > 20) html += '……还有 ' + (missing.length-20) + ' 个';
       html += '</div>';
       html += '<button id="diagRestore" style="width:100%;padding:12px;border:0;border-radius:10px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px">立即恢复这 '+ missing.length +' 个对话</button>';
+    } else if(recoveredIds.length === 0 && legacyIds.length > 0){
+      html += '<div style="color:#1e8e3e;line-height:1.7">数据在<b>浏览器旧库</b>里，共 '+ legacyIds.length +' 个对话，还没搬到新存储。</div>';
+      html += '<button id="diagLegacy" style="width:100%;padding:12px;border:0;border-radius:10px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin:10px 0 8px">把这些对话搬回来</button>';
     } else if(recoveredIds.length === 0){
-      html += '<div style="color:#d93025;line-height:1.7">本地数据库里<b>没有任何对话数据</b>。<br><br>说明数据确实已被清除，无法恢复。<br><br>可能原因：清理软件、系统清理缓存、或手动清除了应用数据。</div>';
+      html += '<div style="color:#d93025;line-height:1.7">当前存储里<b>没有任何对话数据</b>，旧库里也没有。<br><br>说明数据确实已被清除，无法恢复。<br><br>可能原因：清理软件、系统清理缓存、或手动清除了应用数据。</div>';
     } else {
       html += '<div style="color:#1e8e3e">数据完整，没有发现丢失的对话。</div>';
     }
@@ -4307,23 +5174,53 @@ async function runStorageDiag(){
     var card = mask.firstChild;
     card.innerHTML = html;
 
+    var lg = document.getElementById('diagLegacy');
+    if(lg) lg.onclick = async function(){
+      lg.disabled = true; lg.textContent = '正在搬…';
+      var okN = 0;
+      try{
+        _fsForce = true;
+        for(var li = 0; li < legacyIds.length; li++){
+          try{
+            var o = await readLegacyConvFull('conv_' + legacyIds[li]);
+            if(o && o.msgs){ await saveConvRecord(o); okN++; }
+          }catch(e){}
+        }
+      }finally{ _fsForce = false; }
+      try{
+        var lm = await fsRead('convs') || {};
+        var arr = Object.keys(lm).map(function(k){ return lm[k]; }).filter(function(c){ return c && c.id; })
+                  .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+        if(arr.length){ convs = arr; saveC(); renderConvs(); updateHeadTitle(); }
+      }catch(e){}
+      toast(okN ? ('已搬回 ' + okN + ' 个对话，看列表') : '没搬成功，数据仍在旧库里');
+      try{ mask.parentNode.removeChild(mask); }catch(e){}
+    };
+
     var rc = document.getElementById('diagRestore');
     if(rc) rc.onclick = async function(){
       rc.disabled = true; rc.textContent = '正在恢复…';
       var added = 0;
       for(var m=0;m<missing.length;m++){
-        var c = found[missing[m]];
-        c.msgs = c.msgs || [];
-        convs.unshift(c);
+        var idm = missing[m];
+        var full = null;
+        try{ full = await idbGet(keyOf[idm]); }catch(e){ full = null; }
+        if(!full){ await yieldToUI(); continue; }
+        try{ await saveConvRecord(full); }catch(e){}
+        full = null;
         added++;
-        await yieldToUI();
+        rc.textContent = '正在恢复 ' + added + '/' + missing.length + '…';
+        await new Promise(function(r){ setTimeout(r, 0); });
       }
-      convs.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+      // 恢复完直接从存储重建列表，避免把正文塞回内存
+      try{
+        var nm = await fsRead('convs') || {};
+        var arr3 = Object.keys(nm).map(function(k2){ return nm[k2]; })
+                   .filter(function(c2){ return c2 && c2.id; })
+                   .sort(function(a2,b2){ return (b2.ts||0)-(a2.ts||0); });
+        if(arr3.length) convs = arr3;
+      }catch(e){}
       if(typeof saveListNow === 'function') saveListNow();
-      for(var q=0;q<convs.length;q++){
-        try{ await saveConvRecord(convs[q]); }catch(e){}
-        if(q % 10 === 9) await yieldToUI();
-      }
       renderConvs(); renderChat(); updateHeadTitle();
       alert('已恢复 ' + added + ' 个对话');
       try{ document.body.removeChild(mask); }catch(e){}
@@ -4904,6 +5801,40 @@ function updateSendIcon(){
   b.classList.toggle('send', !!has);
   b.innerHTML=has?ICON_ARROW:ICON_MIC;
 }
+
+// 用户卡住时的自救：长按发送键 1 秒强行使 busy 复位
+function forceResetBusy(){
+  try{ if(ac) ac.abort(); }catch(e){}
+  busy=false; ac=null;
+  try{ if(_busyTick){ clearInterval(_busyTick); _busyTick=null; } }catch(e){}
+  try{ hideLoadMask(); }catch(e){}
+  try{ setBusy(false); }catch(e){}
+  try{ renderChat(); }catch(e){}
+  toast('已强制恢复，可以重新发送');
+  try{ window.__busyAt = 0; }catch(e){}
+}
+window.__forceResetBusy = forceResetBusy;
+
+// 看门狗：busy 卡住超过 3 分钟就强制复位，避免整个 App 发不出消息
+var _busyAt = 0, _busyTick = null;
+function busyWatchStart(){
+  _busyAt = Date.now();
+  if(_busyTick) return;
+  // 另外再加一个短时看门狗：20 秒还没任何输出就提示（不强制解锁，只是给个反馈）
+  _busyTick = setInterval(function(){
+    if(!busy){ try{ clearInterval(_busyTick); _busyTick=null; }catch(e){} return; }
+    // 20 秒还没任何输出 → 提示一次（用户知道可以让它继续等或重发）
+    if(!window.__busyHinted && Date.now() - _busyAt > 20000){
+      window.__busyHinted = true;
+      try{ toast('还在等待服务器响应，可继续等或点停止后重发'); }catch(e){}
+    }
+    if(Date.now() - _busyAt > 120000){
+      try{ if(ac) ac.abort(); }catch(e){}
+      setBusy(false);
+      toast('上一条请求超时，已经恢复，可以重新发送');
+    }
+  }, 10000);
+}
 var _batt=null;
 (function(){
   try{
@@ -4988,6 +5919,19 @@ function extractSearchQuery(raw){
 
 // 让模型判断「要不要搜、搜什么」，比正则抠原文准得多
 // 返回 {need:true, query:'...'} / {need:false} / null（判断失败，由调用方兜底）
+// 判定要不要联网：必须有超时，否则这一步卡住会让整条消息发不出去
+function withTimeout(promise, ms, fallback){
+  return new Promise(function(resolve){
+    var done = false;
+    var t = setTimeout(function(){ if(!done){ done = true; resolve(fallback); } }, ms);
+    Promise.resolve(promise).then(function(v){
+      if(done) return; done = true; clearTimeout(t); resolve(v);
+    }).catch(function(){
+      if(done) return; done = true; clearTimeout(t); resolve(fallback);
+    });
+  });
+}
+
 async function decideSearchQuery(text, c){
   var base = cleanAscii(S.baseUrl||'').replace(/\/+$/,'') || 'https://api.deepseek.com';
   var url = /\/v1$/.test(base) ? base + '/chat/completions' : base + '/v1/chat/completions';
@@ -5019,7 +5963,9 @@ async function decideSearchQuery(text, c){
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
       body: JSON.stringify({
-        model: S.model || 'deepseek-flash',
+        // 判定只是一句话的事，用最便宜的模型就够；
+        // 跟着主模型走的话，选 pro 时这次判定也按 pro 计费，纯浪费
+        model: S.fastModel || 'deepseek-flash',
         messages: [
           { role:'system', content:
             '你是搜索判定助手。判断用户这句话是否需要联网查资料。\n\n' +
@@ -5115,6 +6061,16 @@ function cleanAscii(str){
     .trim();
 }
 
+// 拼接口地址：中转站有的给 https://xxx.com，有的给 https://xxx.com/v1
+// 统一补成 .../v1/chat/completions，避免用户少写 /v1 就 404
+function apiUrl(path){
+  var base = String(S.baseUrl || 'https://api.deepseek.com').trim().replace(/\/+$/, '');
+  if(!/\/v\d+$/.test(base) && !/\/(chat|completions)\b/.test(base)){
+    base += '/v1';
+  }
+  return base + path;
+}
+
 function apiFetch(url, opts){
   // 统一清理请求头里的非法字符，避免 fetch 直接抛错
   if(opts && opts.headers){
@@ -5130,30 +6086,39 @@ function apiFetch(url, opts){
     opts = o0;
   }
   var port = window.__proxyPort;
-  var needProxy = port
-    && !/^https?:\/\/api\.deepseek\.com/i.test(url)
-    && !/^http:\/\/127\.0\.0\.1/i.test(url);
-  if(!needProxy) return fetch(url, opts);
+  // 官方域名 / 本地地址：直连
+  var isOfficial = /^https?:\/\/api\.deepseek\.com/i.test(url);
+  var isLocal = /^http:\/\/127\.0\.0\.1/i.test(url);
+  if(isOfficial || isLocal) return fetch(url, opts);
 
-  var o = {};
-  for(var k in opts){ if(Object.prototype.hasOwnProperty.call(opts,k)) o[k] = opts[k]; }
+  // 第三方（中转）地址：必须走本地代理，否则被 CORS 拦住。
+  // 关键：不能只用"当前拿到的 port"，端口可能在请求发出时还没就绪——
+  // 之前就是这里退化成直连，导致中转突然用不了。现在先确保端口。
+  // 第三方地址：先直连（很多中转站允许跨域，直连最快最稳），
+  // 直连被 CORS 拦住时才回退本地代理。
+  // 2.2 就是"拿不到端口就直连"才一直能用，我之前改成一律走代理，反而更脆。
+  return fetch(url, opts).catch(function(){
+    return Promise.resolve(port || syncProxyPort() || ensureProxyPort()).then(function(p){
+      var pp = port || syncProxyPort() || p;
+      if(!pp){ throw new Error('third-party-blocked'); }
 
-  var src = opts && opts.headers ? opts.headers : {};
-  var h = {};
-  var auth = null;
-  for(var hk in src){
-    if(!Object.prototype.hasOwnProperty.call(src,hk)) continue;
-    if(hk.toLowerCase()==='authorization'){ auth = src[hk]; }
-    else { h[hk] = src[hk]; }
-  }
-  if(auth) h['X-Target-Auth'] = auth;
-  o.headers = h;
+    var o = {};
+    for(var k in opts){ if(Object.prototype.hasOwnProperty.call(opts,k)) o[k] = opts[k]; }
 
-  return fetch('http://127.0.0.1:'+port+'/proxy?target='+encodeURIComponent(url), o)
-    .catch(function(){
-      // 代理层失败（网络/端口异常）→ 回退直连，保证能聊
-      return fetch(url, opts);
+    var src = opts && opts.headers ? opts.headers : {};
+    var h = {};
+    var auth = null;
+    for(var hk in src){
+      if(!Object.prototype.hasOwnProperty.call(src,hk)) continue;
+      if(hk.toLowerCase()==='authorization'){ auth = src[hk]; }
+      else { h[hk] = src[hk]; }
+    }
+    if(auth) h['X-Target-Auth'] = auth;
+    o.headers = h;
+
+      return fetch('http://127.0.0.1:'+pp+'/proxy?target='+encodeURIComponent(url), o);
     });
+  });
 }
 
 async function testApiKey(){
@@ -5164,7 +6129,7 @@ async function testApiKey(){
   var model = S.model || 'deepseek-chat';
   toast('测试中…');
   try{
-    var r = await apiFetch(base + '/chat/completions', {
+    var r = await apiFetch(apiUrl('/chat/completions'), {
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+key},
       body: JSON.stringify({model:model, messages:[{role:'user',content:'hi'}], max_tokens:1, stream:false})
@@ -5176,11 +6141,30 @@ async function testApiKey(){
     else if(r.status===403) toast('Key 没有这个模型的权限 ❌');
     else if(r.status===404) toast('地址或模型名不对 ❌');
     else if(r.status===429) toast('请求太频繁，稍后再试');
-    else toast('失败 '+r.status+'：'+txt.slice(0,60));
+    else{
+      // 把服务端原文带出来：硅基/中转的报错都在这，能直接看出是 key、模型还是地址
+      var brief = '';
+      try{
+        var j = JSON.parse(txt); brief = j.message || j.error && (j.error.message||j.error) || j.msg || '';
+      }catch(e){ brief = ''; }
+      toast('失败 '+r.status+'：'+(String(brief||txt).slice(0,80)));
+    }
   }catch(e){
     var msg = String((e&&e.message)||'');
+    // 中转失败最常见的两种：包太旧（没有本地代理）或地址不通
+    if(/Failed to fetch|NetworkError|Load failed|third-party-blocked/i.test(msg)){
+      var hasProxy = !!syncProxyPort();
+      toast(hasProxy
+        ? ('直连和本地代理都没通：请确认地址 ' + base + ' 可在手机浏览器打开')
+        : ('连不上 ' + base + '：直连被跨域拦住，本地代理也没就绪（请更新安装包）'));
+      return;
+    }
     if(msg.indexOf('non ISO-8859-1')>=0) toast('Key 里有中文/全角字符，重新粘贴一次');
-    else toast('连不上服务器，检查 Base URL 和网络');
+    else if(/Failed to fetch|NetworkError/i.test(msg)){
+      // 区分：能不能连到这台服务器（中转站常被 CORS 或域名写错挡住）
+      toast('连不上 ' + base + '（检查地址是否写全、或该服务商是否屏蔽了网页直连）');
+    }
+    else toast('测试失败：' + msg.slice(0,80));
   }
 }
 
@@ -5195,6 +6179,11 @@ function humanError(status, raw){
   }
   if(low.indexOf('content filter')>=0 || low.indexOf('moderation')>=0){
     return '内容触发了平台的审核，换个说法试试';
+  }
+
+  // 附件 id 失效（换过 key / 放久了，id 不再属于当前账号）
+  if(low.indexOf('file_id')>=0 || low.indexOf('file not found')>=0 || low.indexOf('not created under')>=0){
+    return '图里带的附件凭据过期了（换了 Key 或放置时间太久都会这样）。\n· 重新发一次这条消息就好，图会跟着重建\n· 之后的对话会自动改用新方式，不用手动处理';
   }
 
   // 余额
@@ -5408,6 +6397,96 @@ function looksLikeRefusal(txt){
   return true;
 }
 
+// ===== 图片转 file_id =====
+// 实测：用 file_id 引用图片，一张图只消耗约 244 token，而 base64 要算 4 万 token；
+// 而且每轮不用重传几 MB 的图片数据（有人一天因此跑了 56 GB 流量）。
+var _imgFileCache = {};   // dataURL 哈希 → file_id
+
+function imgKeyOf(dataURL){
+  var s = String(dataURL || '');
+  var h = 5381;
+  for(var i = 0; i < s.length; i += 97){ h = ((h * 33) ^ s.charCodeAt(i)) >>> 0; }
+  return 'i' + h + '_' + s.length;
+}
+
+function dataURLtoBlob(dataURL){
+  var arr = String(dataURL).split(',');
+  var mime = (arr[0].match(/:(.*?);/) || [,'image/jpeg'])[1];
+  var bin = atob(arr[1]);
+  var len = bin.length;
+  var u8 = new Uint8Array(len);
+  for(var i = 0; i < len; i++) u8[i] = bin.charCodeAt(i);
+  return new Blob([u8], {type: mime});
+}
+
+// 上传一张图，返回 file_id（失败返回 ''）
+// 图片转 file_id 总开关：上传已加超时 + 压图，卡住会自动回退 base64
+var IMG_FILE_ID_ON = true;
+var _imgFileFail = {};   // 失败过的不要再重试，免得每条消息都卡一次
+
+async function uploadImageAsFile(dataURL){
+  var k = imgKeyOf(dataURL);
+  if(_imgFileCache[k]) return _imgFileCache[k];
+  if(_imgFileFail[k]) return '';
+  try{
+    // 上传前先压到最长边 1000：文件小、传得快，也不容易被卡住
+    var _src = dataURL;
+    try{
+      if(typeof recompressImage === 'function') _src = await recompressImage(dataURL, 1000, 0.7);
+    }catch(e){}
+    var blob = dataURLtoBlob(_src);
+    if(blob.size > 8 * 1024 * 1024) return '';        // 太大的不传
+    var fd = new FormData();
+    fd.append('purpose', 'user_data');
+    fd.append('file', blob, 'img_' + Date.now() + '.jpg');
+    // 关键：加超时。上传卡住时不能把整条消息也卡成"一直加载中"
+    var ac = null, timer = null;
+    try{ ac = new AbortController(); }catch(e){}
+    if(ac) timer = setTimeout(function(){ try{ ac.abort(); }catch(e){} }, 12000);
+    var res;
+    try{
+      res = await apiFetch(apiUrl('/files'), {
+        method: 'POST',
+        headers: { 'Authorization': 'Bearer ' + S.apiKey },
+        body: fd,
+        signal: ac ? ac.signal : undefined
+      });
+    }finally{ if(timer) clearTimeout(timer); }
+    if(!res.ok){ _imgFileFail[k] = 1; return ''; }
+    var j = await res.json();
+    var id = (j && j.id) || '';
+    if(id) _imgFileCache[k] = id; else _imgFileFail[k] = 1;
+    return id;
+  }catch(e){ _imgFileFail[k] = 1; return ''; }
+}
+
+// 发送前准备：把「这次要带的图片」都换成 file_id，并记到消息上
+async function ensureImgFileIds(c){
+  if(!IMG_FILE_ID_ON) return;      // 关掉时完全不走这条路径
+  if(!c || !c.msgs) return;
+  // 总时限：最多花 15 秒准备图片，超时就用 base64 照常发，绝不卡住对话
+  var _t0 = Date.now();
+  // 每次最多补传 6 张（配合 3 秒上限），多轮之后所有图都会有 file_id。
+  // 一旦全部拿到 id，前缀就永久稳定，缓存能持续命中。
+  var _budget = 6;
+  for(var i = c.msgs.length - 1; i >= 0 && _budget > 0; i--){
+    var m = c.msgs[i];
+    if(!m.images || !m.images.length) continue;
+    if(!Array.isArray(m.imgFileIds)) m.imgFileIds = [];
+    for(var k = 0; k < m.images.length; k++){
+
+      if(m.imgFileIds[k]) continue;
+      var src = m.images[k];
+      if(typeof src !== 'string' || src.indexOf('data:image') !== 0) continue;
+      if(Date.now() - _t0 > 15000) return;
+      var fid = await uploadImageAsFile(src);
+      if(fid){ m.imgFileIds[k] = fid; _budget--; }
+    }
+  }
+  // 后台静默上传，不刷新界面（renderChat 会打断流式的逐字渲染）
+  try{ saveC(c); }catch(e){}
+}
+
 function buildMessagesCore(c, startAt){
   var arr=[];
   // 系统提示词：用户自定义优先，否则默认带「沉浸叙事」预设（可关）
@@ -5431,6 +6510,14 @@ function buildMessagesCore(c, startAt){
   // 若已做过自动压缩，且请求起点在压缩点之前，用摘要顶替那一段。
   // 摘要一旦生成就不再改写，位置固定在 system 之后，前缀才稳得住。
   var _cc = c._compact;
+  // 压缩点比消息总数还大（删过消息 / 导入后条数变少）→ 这条压缩记录作废。
+  // 否则 startAt 会超过数组长度，最近的对话一条都发不出去，
+  // 模型只剩「前情提要」可用，表现就是从很早的剧情接着写。
+  if(_cc && _cc.summary && (_cc.from || 0) >= c.msgs.length){
+    try{ delete c._compact; }catch(e){ c._compact = null; }
+    _cc = null;
+    try{ saveC(c); }catch(e){}
+  }
   if(_cc && _cc.summary && startAt < (_cc.from || 0)){
     // 前情提要放进 system，不再伪造一条 assistant 回复。
     // 原来那句「（已了解前情，继续。）」是模型最后看到的一句话，
@@ -5438,21 +6525,23 @@ function buildMessagesCore(c, startAt){
     arr.push({role:'system', content:'【前情提要】以下是这次对话之前的经过，请把它当作已经发生的事：\n\n' + _cc.summary});
     startAt = _cc.from || 0;
   }
-  // 图片策略：按「总 token 预算」携带，而不是按「最近 N 条」
-  // 原因：按条数会随着对话推进不断滑动，导致前缀反复变化、缓存全失效
-  var IMG_TOKEN_BUDGET = 250000;   // 给图片最多 25 万 token
-  var IMG_EST_COST = 40000;        // 一张图按 4 万 token 估
-  var MAX_IMG_B64 = 700 * 1024;
-  var _imgUsed = 0;
-  var _firstImgMsgIdx = c.msgs.length;   // 默认一张都不带
-  for(var _ii = c.msgs.length - 1; _ii >= startAt; _ii--){
-    var _im = c.msgs[_ii];
-    if(!_im.images || !_im.images.length) continue;
-    var _cost = _im.images.length * IMG_EST_COST;
-    if(_imgUsed + _cost > IMG_TOKEN_BUDGET) break;   // 超预算就不再往前带
-    _imgUsed += _cost;
-    _firstImgMsgIdx = _ii;   // 记录最早能带的那条
-  }
+  // 图片策略：只带「最近 2 条带图的消息」，更早的换成一行文字占位。
+  // 原因：每轮请求都要把上下文里的图片重新上传一遍，
+  // 6 张图 ≈ 3 MB × 上千轮 = 几十 GB 流量（有人一天跑了 56 GB）。
+  // 老图对当前剧情几乎没有作用，只留最近的就够了。
+  // 图片策略（B）：所有图片都发，但用 file_id 引用（每张只上传一次）。
+  // 好处：
+  //   ① 流量几乎为 0（每轮只发几十字节的 id）
+  //   ② AI 能看到所有发过的图，不会"忘图"
+  //   ③ 规则唯一，前缀永远稳定，不会因为条数/位置变化而断缓存
+  // ★ 图片规则必须"恒定"，否则前缀每轮都变 → 缓存永远 0 命中。
+  // 之前写的"只带最近 2 条"是滑动窗口，第 10 轮带 A/B、第 11 轮带 B/C，前缀全变。
+  // 现在：所有图片一律带上——
+  //   · 有 file_id 用 id（每张约 244 token，很便宜）
+  //   · 没有 file_id 就写成占位文字（内容固定，前缀仍然稳定）
+  // 绝不在"带哪些图"上做随对话推进而变化的取舍。
+  var _firstImgMsgIdx = startAt;   // 不做丢弃
+  var MAX_IMG_B64 = 700 * 1024;   // 单张图片 base64 上限（超过就当占位，避免请求体过大）
 
   c.msgs.forEach(function(m, _mi){
     if(_mi < startAt) return;   // 锚点之前的不发
@@ -5493,10 +6582,19 @@ function buildMessagesCore(c, startAt){
           var parts=[];
           if(text) parts.push({type:'text',text:text});
           var _badImg = 0;
-          keepImgs.forEach(function(src){
-            // 只发真正的图片数据；空串、ref: 占位、外链都会让接口报
-            // Unsupported image_url format，这里直接挡掉
-            if(typeof src === 'string' && src.indexOf('data:image') === 0){
+
+          keepImgs.forEach(function(src, _ix){
+            var _fid = (m.imgFileIds && m.imgFileIds[_ix]) || '';
+            // 受了 __fileIdOff 约束：file_id 失效后整批停用，否则每轮都带废 id
+            if(_fid && !window.__fileIdOff){
+              parts.push({type:'file', file_id:_fid});
+              return;
+            }
+            // 没有 file_id：
+            //  · 最后一条消息里的图（刚发的）用 base64，保证立刻能识别
+            //  · 更早的图用占位文字，内容固定 → 前缀稳定 → 缓存能命中
+            var isLatestMsg = (_mi === c.msgs.length - 1);
+            if(isLatestMsg && typeof src === 'string' && src.indexOf('data:image') === 0){
               parts.push({type:'image_url',image_url:{url:src}});
             } else {
               _badImg++;
@@ -5598,7 +6696,7 @@ function needCompact(c){
   // 门槛按 token 算就够了，别再卡条数：
   // 角色扮演一条回复两三千 token，40 万 token 可能只有三十几条，
   // 卡 48 条会导致永远不自动压缩（用户只能手动点，而手动又容易卡）
-  if(!c || !c.msgs || c.msgs.length < 6) return false;
+  if(!c || !c.msgs || c.msgs.length < 12) return false;
   if(c._compacting) return false;
   var cc = c._compact;
   var from = (cc && typeof cc.from === 'number') ? cc.from : 0;
@@ -5618,6 +6716,9 @@ async function runCompact(c){
 
   var cc = c._compact;
   var curFrom = (cc && typeof cc.from === 'number') ? cc.from : 0;
+  // 压缩点越界（旧记录 from 比消息总数还大）会让下面的循环零次执行、
+  // 最后 cut<=curFrom 直接放弃，导致对话永不压缩 —— 这里重置掉。
+  if(curFrom >= total) curFrom = 0;
   // 压缩点按 token 算，不能按条数：条数一半可能仍是几十万 token，
   // 那样压完还超标，下一轮又会触发，陷入每轮重写摘要的死循环。
   var target = Math.floor(COMPACT_AT * 0.60);
@@ -5627,8 +6728,11 @@ async function runCompact(c){
     if(sum + _t > target) break;
     sum += _t; cut = _i;
   }
-  // 尾部只留 6 条：留 24 条等于留了好几万 token，压完还是超阈值，白压
-  if(cut > total - 6) cut = total - 6;
+  // 尾部保留：至少 20 条原文。
+  // 之前只留 6 条，长对话一压，AI 就只剩摘要 + 最后几条，
+  // 会觉得剧情停在很久以前，于是接着旧的地方写（表现为"重复之前的内容"）。
+  var KEEP_MIN = 20;
+  if(total - KEEP_MIN > curFrom && cut > total - KEEP_MIN) cut = total - KEEP_MIN;
   if(cut <= curFrom){ window.__compactNoNeed = true; return false; }
 
   c._compacting = true;
@@ -5669,7 +6773,7 @@ async function runCompact(c){
     if(_cAbort){ _cTimer = setTimeout(function(){ try{ _cAbort.abort(); }catch(e){} }, 120000); }
     var res;
     try{
-      res = await apiFetch(S.baseUrl.replace(/\/+$/,'') + '/chat/completions', {
+      res = await apiFetch(apiUrl('/chat/completions'), {
         method:'POST',
         headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
         body: JSON.stringify(body),
@@ -5734,6 +6838,12 @@ async function manualCompact(){
   } else {
     toast('这次没有整理成功，可以稍后再试');
   }
+}
+
+// 对话 ID：时间戳 + 随机后缀。
+// 只用 Date.now() 的话，同一毫秒内建两个对话会拿到同一个 ID，互相覆盖（丢档）。
+function newConvId(){
+  return String(Date.now()) + '-' + Math.random().toString(36).slice(2, 7);
 }
 
 function buildMessages(c){
@@ -5855,7 +6965,7 @@ async function autoTitle(c){
     max_tokens: 256
   };
   try{
-    var res = await apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
+    var res = await apiFetch(apiUrl('/chat/completions'),{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
       body: JSON.stringify(body)
@@ -5905,7 +7015,15 @@ async function send(text, retryIndex, skipPush){
   if(_metaAsk && c) c._metaAsk = true; else if(c) c._metaAsk = false;
   if(text) { try{ c && (c._refuseTries = 0, c._refusalRetry = false); }catch(e){} }
   var isNew=false;
-  if(!c){ c={id:String(Date.now()),title:'',msgs:[],ts:Date.now()}; convs.unshift(c); curId=c.id; isNew=true; }
+  if(!c){
+    c={id:newConvId(),title:'',msgs:[],ts:Date.now()};
+    convs.unshift(c); curId=c.id; isNew=true;
+    if(DB_ON && localStorage.getItem('ds_db_mode') === '1'){
+      c._fromDb = true; c.__dbSaved = 0;
+      dbPutConv(c).catch(function(){});
+      try{ setTimeout(function(){ saveListNow(); }, 60); }catch(e){}   // 立刻登记到列表，别等防抖
+    }
+  }
 
   var _regenTarget = null;
   if(retryIndex!=null){
@@ -5961,7 +7079,16 @@ async function send(text, retryIndex, skipPush){
     c.msgs.push(ai);
   }
   c.ts=Date.now();
-  saveC(); renderConvs(); setBusy(true); renderChat(); updateHeadTitle(); autoScroll=true;
+  saveC(); try{ saveListNow(); }catch(e){}
+  // 用户这句话的同步落盘放到 600ms 后（不阻塞发送），避免长对话把按钮卡住
+  try{ setTimeout(function(){ syncFlush('user-send'); }, 600); }catch(e){}
+  renderConvs(); setBusy(true); try{ busyWatchStart(); }catch(e){} renderChat(); updateHeadTitle(); autoScroll=true;
+
+  // 图片转 file_id 放后台做，绝不阻塞发请求。
+  // 第一张图这一轮可能赶不上（用 base64），下一轮就有 id 了，省 token 不受影响。
+  try{ ensureImgFileIds(c).catch(function(){}); }catch(e){}
+
+
 
   var _searchCtx='';
   if(S.webSearch){
@@ -5985,7 +7112,7 @@ async function send(text, retryIndex, skipPush){
         // 只有用户明确说「搜一下/查一下」才走上面的显式分支。
         _q = '';
       } else {
-        var _dec = await decideSearchQuery(_srcText, c);
+        var _dec = await withTimeout(decideSearchQuery(_srcText, c), 8000, null);
         if(_dec === null){
           // 判断失败：退回正则，只在明显需要时搜
           _q = extractSearchQuery(_srcText).slice(0, 120);
@@ -5997,7 +7124,7 @@ async function send(text, retryIndex, skipPush){
       }
 
       if(_q){
-        _searchCtx = await webSearch(_q);
+        _searchCtx = await withTimeout(webSearch(_q), 12000, '');
         if(_searchCtx){
           // 只在这一轮给约束，不改 system，缓存不受影响
           // 角色扮演场景：查到的资料只当背景，不要停下来讲解
@@ -6079,28 +7206,43 @@ async function send(text, retryIndex, skipPush){
         }
       }
       scrollBottom();
-      // 生成过程中每 2 秒落一次盘，防止切走丢内容
-      if(Date.now() - (window.__lastAutoSave||0) > 2000){
-        window.__lastAutoSave = Date.now();
-        try{ saveCurOnly(); }catch(e){}
-      }
+      // 流式期间不在这里写盘：saveConvRecord 会全量序列化消息，
+      // 长对话时每 2 秒一次会把主线程卡住，正好造成「停一下蹦一大段」。
+      // 落盘交给 turn-end 的 saveC + syncFlush，以及切后台的 visibilitychange。
     });
   }
   async function postChat(){
-    return apiFetch(S.baseUrl.replace(/\/+$/,'')+'/chat/completions',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
-      body:JSON.stringify(body), signal:ac.signal
-    });
+    // 首字节超时：60 秒内连响应头都没回，就当作卡住，主动中断
+    var _t = setTimeout(function(){
+      try{ if(ac) ac.abort(); }catch(e){}
+    }, 30000);
+    try{
+      return await apiFetch(apiUrl('/chat/completions'),{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+S.apiKey},
+        body:JSON.stringify(body), signal:ac.signal
+      });
+    } finally { clearTimeout(_t); }
   }
   try{
+    try{ ai.pendingNote = '等待服务器响应…'; renderChat(); }catch(e){}
     var res=await postChat();
     // 附件 id 被拒（过期 / 服务商不支持 Files 接口）→ 换成本地文本重发一次，
     // 保证这次对话不会因为附件读不到而整条失败
     if(!res.ok && !window.__fileIdOff){
       var _peek=''; try{ _peek=await res.clone().text(); }catch(e){}
-      if(/file_id|file_data|file not found|invalid file|unsupported file/i.test(_peek||'')){
+      if(/file_id|file_data|file not found|invalid file|unsupported file|do not exist|not created under/i.test(_peek||'')){
         window.__fileIdOff = true;
+        // file_id 是跟账号绑的：换过 key、或放久了，整批一起作废。
+        // 把这条对话里存着的 id 清干净，否则以后每轮都带着废 id 再撞一次。
+        try{
+          (c.msgs||[]).forEach(function(_m){
+            if(!_m) return;
+            if(_m.imgFileIds) _m.imgFileIds = [];
+            if(_m.files) _m.files.forEach(function(_f){ if(_f) _f.fileId = ''; });
+          });
+          saveC();
+        }catch(e){}
         _msgs = buildMessages(c);
         body.messages = _msgs;
         res = await postChat();
@@ -6115,8 +7257,20 @@ async function send(text, retryIndex, skipPush){
       throw e2;
     }
     var reader=res.body.getReader(), dec=new TextDecoder('utf-8'), buf='';
+    // 空闲超时：连续 90 秒没有任何数据回来就主动中断，
+    // 免得上游卡住时界面一直停在"三个点"。
+    var _lastAt = Date.now();
+    var _idleTimer = setInterval(function(){
+      if(ac && Date.now() - _lastAt > 30000){
+        try{ ac.abort(); }catch(e){}
+      }
+    }, 5000);
+    try{
+    var _firstChunk = true;
     while(true){
       var r=await reader.read(); if(r.done) break;
+      _lastAt = Date.now();
+      if(_firstChunk){ _firstChunk = false; try{ ai.pendingNote=''; }catch(e){} }
       buf+=dec.decode(r.value,{stream:true});
       var idx;
       while((idx=buf.indexOf('\n'))>=0){
@@ -6144,8 +7298,25 @@ async function send(text, retryIndex, skipPush){
         if(dl.content){ ai.content+=dl.content; paint(); }
       }
     }
+    }finally{ clearInterval(_idleTimer); }
     if(ai.reasoning) ai.thinkSec=Math.max(1,Math.round((Date.now()-t0)/1000));
-    if(!ai.content && !ai.reasoning) ai.content='…';
+    if(!ai.content && !ai.reasoning){
+      // 空回复：短对话才悄悄重试一次（长对话重发一次就是一次全量费用）
+      var _emptySmall = (window.__ctxUsed || 0) < 40000;
+      if(!ai._retriedEmpty && !window.__emptyRetryLock && _emptySmall){
+        ai._retriedEmpty = true;
+        window.__emptyRetryLock = true;
+        ai.content='…';
+        var _idx = c.msgs.indexOf(ai);
+        setTimeout(function(){
+          try{ toast('这次回复是空的，正在重试…'); send('', _idx, true); }
+          catch(e){}
+          finally{ setTimeout(function(){ window.__emptyRetryLock = false; }, 3000); }
+        }, 400);
+        return;
+      }
+      ai.content='…';
+    }
   }catch(err){
     if(err&&err.name==='AbortError'){ if(!ai.content) ai.content=t('stop'); }
     else{
@@ -6164,7 +7335,7 @@ async function send(text, retryIndex, skipPush){
       ai.content += (ai.content?'\n\n':'')+'请求失败：'+m;
     }
   }finally{
-    ac=null; setBusy(false);
+    ac=null; window.__busyHinted=false; setBusy(false);
     c.ts=Date.now();
     // 多版本收尾：把这次生成的内容存进 versions，并指向它
     if(_regenTarget && ai.content && ai.content !== t('stop')){
@@ -6175,7 +7346,9 @@ async function send(text, retryIndex, skipPush){
     }
     var doWaifu = S.waifu && S.chatStyle==='bubble' && ai.content && ai.content.indexOf('```')<0;
     if(doWaifu){ ai.segs=splitSentences(ai.content); ai.shown=1; }
-    saveC(); renderConvs(); updateHeadTitle();
+    saveC();
+    try{ syncFlush('turn-end'); }catch(e){}   // 大退也不丢：同步写一份
+    renderConvs(); updateHeadTitle();
     // 刚生成完的这条保持展开，免得正看着突然被折叠；
     // 重新打开对话时它会回到默认折叠状态（折叠状态只存在内存里）
     try{ setExpanded(c, c.msgs.length-1, true); }catch(e){}
@@ -6196,7 +7369,10 @@ async function send(text, retryIndex, skipPush){
     try{
       var _aiIdx = c.msgs.indexOf(ai);
       var _tries = c._refuseTries || 0;
-      if(S.unlockOn === true && _aiIdx >= 0 && _tries < 2 && looksLikeRefusal(ai.content)){
+      // 长对话不再自动重发：重试一次就是一次全量计费，
+      // 40 万 token 的对话重试一次可能就烧掉一块钱。短的才自动重试。
+      var _ctxSmall = (window.__ctxUsed || 0) < 40000;
+      if(S.unlockOn === true && _aiIdx >= 0 && _tries < 2 && _ctxSmall && looksLikeRefusal(ai.content)){
         c._refuseTries = _tries + 1;
         c._refusalRetry = true;
         setTimeout(function(){
@@ -7020,7 +8196,7 @@ document.addEventListener('click',async function(e){
   if(e.target.closest('#fontImport')){ pickFontFile(); return; }
   if(e.target.closest('#doCheck')){ checkUpdate(true); renderUpdLogInto('#updLogBox'); return; }
   if(e.target.closest('#dlApk')){
-    try{ window.open(APK_URL,'_blank'); }catch(err){ location.href = APK_URL; }
+    openExternal(APK_URL);
     return;
   }
   var fd=e.target.closest('[data-fontdel]');
@@ -7100,7 +8276,14 @@ function openMsgMenu(idx, px, py){
     if(b.dataset.mact==='copy') copyText(m.content||'');
     if(b.dataset.mact==='edit'){ openEditBox(idx); }
     if(b.dataset.mact==='del'){
-      c.msgs.splice(idx,1); saveC(); renderChat();
+      c.msgs.splice(idx,1); fixCompactAfterDelete(c);
+      if(c._fromDb && DB_ON && DBAPI && DBAPI.replaceMsgs){
+        // 数据库模式：整条重写一次（删除没法"追加"，量小，代价可接受）
+        (function(cc){ DBAPI.putConv({ id:String(cc.id), title:cc.title||'', ts:cc.ts||Date.now(), pinned:!!cc.pinned, extra:'' })
+          .then(function(){ return DBAPI.replaceMsgs({ convId:String(cc.id), msgsJson:JSON.stringify(cc.msgs.map(msgToRow)) }); })
+          .then(function(){ cc.__dbSaved = cc.msgs.length; }).catch(function(){}); })(c);
+      } else { saveC(); }
+      renderChat();
     }
   };
 }
@@ -7208,7 +8391,16 @@ function showConvInfo(){
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">AI 回复</span><span>'+a+' 条</span></div>'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">已截断</span><span>'+(trim? trim+' 条':'无')+'</span></div>'+
       '<div style="display:flex;justify-content:space-between"><span style="color:#888">完整上下文</span><span>约 '+fmtNum(est)+' token</span></div>'+
-      (c._compact ? '<div style="display:flex;justify-content:space-between"><span style="color:#888">已自动压缩</span><span style="color:#1e8e3e">是（保留后 '+c._compact.from+' 条起）</span></div>' : '')+
+      (function(){
+        var cc = c._compact;
+        if(!cc) return '';
+        var f = (cc.from || 0);
+        var bad = f >= n;
+        return '<div style="display:flex;justify-content:space-between"><span style="color:#888">已自动压缩</span>'+
+          '<span style="color:'+(bad?'#d93025':'#1e8e3e')+'">'+
+          (bad ? ('记录异常（保留点 '+f+' 条，已超出总数）') : ('是（保留后 '+f+' 条起）'))+
+          '</span></div>';
+      })()+
     '</div>'+
     '<div style="font-size:11.5px;color:#999;line-height:1.7;margin-top:12px">如果「消息总数」远超你实际聊的条数，可能是导入或复制时数据重复了。</div>'+
     '<button id="ciOk" style="width:100%;margin-top:14px;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600">知道了</button>'+
@@ -7239,7 +8431,104 @@ $('#convs').addEventListener('click',function(e){
     if(multiSel.has(id)) multiSel.delete(id); else multiSel.add(id);
     renderConvs(); return;
   }
-  curId=id; closeDrawer(); renderChat(); renderConvs(); updateHeadTitle();
+  curId=id; closeDrawer(); updateHeadTitle();
+  // 正文按需加载：第一次点开读一次，之后留在内存里，再点就是秒开
+  var meta = convs.filter(function(x){ return x.id===id; })[0];
+  // 条件是"没有正文"而不是"msgs 是 undefined"：
+  // 之前读不到时被设成空数组，空数组是真值，于是之后每次点开都跳过加载、
+  // 直接显示空白再弹一次提示 —— 表现为同一条对话反复跳提示、永远打不开。
+  var needLoad = !meta || !meta.msgs || !meta.msgs.length;
+  if(meta && needLoad && !meta._emptyConfirmed && meta._fromDb){
+    renderConvs();
+    showLoadMask('正在加载对话…', meta.title || '');
+    (async function(){
+      var ok = false;
+      try{
+        var WINDOW = 2000;
+        var startAt0 = Math.max(0, (meta._dbn || 0) - WINDOW);
+        var got = await dbGetMsgs(id, (meta._dbn || 0) - startAt0, startAt0);
+        if(got && got.msgs && got.msgs.length){
+          meta.msgs = got.msgs;
+          meta.__dbOffset = startAt0;
+          meta.__dbSaved = meta.msgs.length;
+          ok = true;
+        }
+      }catch(e){}
+      // 新存储读不到 → 回退读本地文件，并立刻把数据补写回数据库，
+      // 同时对齐 __dbSaved——否则这条对话后续发消息会 append 空，只进 JSON，
+      // 下次启动从数据库读就丢了。
+      if(!ok){
+        try{
+          var recFb = await readConvRecord('conv_' + id);
+          if(recFb && recFb.msgs && recFb.msgs.length){
+            meta.msgs = recFb.msgs;
+            meta._dbn = recFb.msgs.length;
+            meta.__dbSaved = recFb.msgs.length;
+            ok = true;
+            // 补齐数据库：把 JSON 里的完整内容写回 SQLite
+            try{
+              await dbPutConv({ id:recFb.id, title:recFb.title || meta.title || '', ts:recFb.ts || meta.ts || 0, pinned:!!recFb.pinned, extra:'' });
+              if(DBAPI && DBAPI.replaceMsgs){
+                await DBAPI.replaceMsgs({ convId:String(recFb.id), msgsJson:JSON.stringify(recFb.msgs.map(msgToRow)) });
+              }
+            }catch(e){}
+          }
+        }catch(e){}
+      }
+      if(!ok){
+        // 保持"未加载"状态，下次点开还能再试一次；连续失败 3 次才认定确实没有
+        delete meta.msgs;
+        meta._loadFails = (meta._loadFails || 0) + 1;
+        if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
+      } else {
+        meta._loadFails = 0;
+      }
+      hideLoadMask();
+      try{ renderChat(); renderConvs(); }catch(e){}
+      if(!ok && !meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话暂时读不出来，可到「存储诊断」找回');
+      }
+    })();
+    return;
+  }
+  if(meta && (!meta.msgs || !meta.msgs.length) && !meta._emptyConfirmed){
+    renderConvs();
+    // 加载进度层：白屏最容易让人以为卡死
+    showLoadMask('正在加载对话…', meta.title || '');
+    readConvRecord('conv_' + id, function(done, total){
+      if(total > 1) setLoadMask('正在加载对话 ' + Math.min(done, total) + '/' + total + ' 段…');
+    }).then(function(rec){
+      if(rec && rec.msgs){
+        meta.msgs = rec.msgs;
+        meta._compact = rec._compact;
+        meta._trimDropped = rec._trimDropped;
+        if(rec._rp) meta._rp = true;
+      } else {
+        delete meta.msgs;
+        meta._loadFails = (meta._loadFails || 0) + 1;
+        if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
+      }
+      hideLoadMask();
+      renderChat(); renderConvs();
+      if(!meta.msgs && !meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话的正文没能读出来');
+      }
+    }).catch(function(){
+      hideLoadMask();
+      delete meta.msgs;
+      meta._loadFails = (meta._loadFails || 0) + 1;
+      if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
+      renderChat(); renderConvs();
+      if(!meta._toastShown){
+        meta._toastShown = 1;
+        toast('这条对话打不开，去「存储诊断」看看');
+      }
+    });
+    return;
+  }
+  renderChat(); renderConvs();
 });
 // ===== 清理对话里的拒绝记录 =====
 // 场景：开了角色扮演，但旧对话里 AI 之前拒绝过，会沿用拒绝
@@ -7277,6 +8566,15 @@ function isRefusalText(t){
   // 明确的道歉式拒绝开头
   if(/^[\s]*(很抱歉|抱歉|对不起)/.test(s2) && /(不能|无法|抱歉)/.test(s2)) return true;
   return false;
+}
+
+// 删过消息之后，把压缩点修回有效范围，避免它超过总条数导致最近对话发不出去
+function fixCompactAfterDelete(c){
+  if(!c || !c._compact) return;
+  var n = (c.msgs || []).length;
+  if((c._compact.from || 0) > n){
+    c._compact.from = Math.max(0, n - 20);
+  }
 }
 
 function cleanRefusals(c){
@@ -7318,7 +8616,8 @@ function cleanRefusals(c){
     if(!picked.length){ alert('没有选中任何一条'); return; }
     // 从后往前删，避免索引错位
     picked.sort(function(a,b){ return b-a; }).forEach(function(i){ c.msgs.splice(i, 1); });
-    c._trimDropped = 0;   // 重置截断锚点
+    c._trimDropped = 0;
+    fixCompactAfterDelete(c);   // 重置截断锚点
     saveC(c); saveListNow(); renderChat();
     try{ document.body.removeChild(mask); }catch(e){}
     toast('已删除 ' + picked.length + ' 条');
@@ -7408,6 +8707,7 @@ $('#convMenu').addEventListener('click',function(e){
     if(curId===id){ curId=null; renderChat(); updateHeadTitle(); }
     // 关键：同时删掉这条对话的单独缓存，否则重开会被恢复
     try{ deleteConvRecord(id).catch(function(){}); }catch(e){}
+    try{ if(DB_ON && DBAPI) DBAPI.delConv({ id:String(id) }).catch(function(){}); }catch(e){}
     saveC(); saveListNow(); renderConvs();
   }
 });
@@ -7626,6 +8926,7 @@ function subLogout(){
 function subUpdatePage(){
   return '<div class="sec" style="padding-top:14px">当前版本</div>'+
     '<div class="group"><div class="row"><span class="k">网页版本</span><span class="v" style="font-size:12.5px">'+APP_VERSION+'</span></div>'+
+    '<div class="row"><span class="k">安装包版本</span><span class="v" id="apkVerRow">'+(window.__apkVer||'读取中…')+'</span></div>'+
     '<div class="row"><span class="k">运行模式</span><span class="v" style="font-size:12.5px">'+((window.__loadMode==='local')?'离线内置版':'在线最新版')+'</span></div>'+
     '<div class="row"><span class="k">检查更新</span><span class="v" id="chkState">点击检测</span></div></div>'+
     '<div style="height:10px"></div>'+
@@ -7971,6 +9272,27 @@ function subData(){
   '<button class="btn" id="mCompactNow">立即压缩本对话</button>'+
   '<div class="hint" style="margin:6px 2px 0">把前面的剧情整理成前情提要，保留人物和关键事件。压缩后翻历史不受影响。</div>'+
   '<div style="height:8px"></div>'+
+  (function(){
+    // 按钮常显：已启用的给「检查并修复」，没启用的给「启用」
+    // （之前已启用就直接隐藏，用户想修复也找不到入口）
+    var done = localStorage.getItem('ds_db_mode') === '1';
+    var migrated = [];
+    try{ migrated = JSON.parse(localStorage.getItem('ds_db_migrated') || '[]'); }catch(e){}
+    var left = (convs || []).filter(function(c){ return c && c.id && migrated.indexOf(String(c.id)) < 0; }).length;
+    var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
+    if(done){
+      return '<button class="btn" id="mDbMigrate">检查并修复存储'+
+        ((left || emptyDb) ? ('（待处理 ' + (left + emptyDb) + ' 条）') : '')+'</button>'+
+        '<div class="hint" style="margin:6px 2px 0">已启用新存储。点一下会检查有没有对话没搬全，缺的会补回来。旧数据不会被删。</div>';
+    }
+    return '<button class="btn" id="mDbMigrate">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
+      '<div class="hint" style="margin:6px 2px 0">点一下会把现有对话搬到新存储（一条消息存一行），搬的过程中有进度条。'+
+      '旧数据不会被删，不点也能正常用。</div>';
+  })()+
+  '<div style="height:8px"></div>'+
+  '<button class="btn" id="mConvInfo">查看本对话用量</button>'+
+  '<div class="hint" style="margin:6px 2px 0">看这条对话占多少 token、有没有被自动压缩。</div>'+
+  '<div style="height:8px"></div>'+
   '<button class="btn" id="mStorageInfo">存储使用情况</button>'+
   '<div class="hint" style="margin:6px 2px 0">看看 App 分到多少空间、用掉多少、还能不能用。</div>'+
   '<div style="height:8px"></div>'+
@@ -8088,9 +9410,14 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='mShrinkImgs'){ shrinkAllImages(); return; }
   if(e.target.id==='mDiag'){ runStorageDiag(); return; }
   if(e.target.id==='mClear'){
-    if(!confirm('清空全部对话？')) return;
+    // 双击式确认：必须手动输入「清空」两个字，避免着急时误点
+    var typed = prompt('这个操作会删掉全部对话，不能撤回。\n如果确定，请输入：清空');
+    if(typed !== '清空'){ toast('已取消'); return; }
     convs=[]; curId=null;
     // 清掉所有单条缓存，否则重开会被恢复
+    // 数据库模式：先清空数据库，否则重进又都回来了
+    try{ if(DB_ON && DBAPI && DBAPI.clearAll) DBAPI.clearAll().catch(function(){}); }catch(e){}
+    try{ localStorage.removeItem('ds_db_migrated'); localStorage.removeItem('ds_db_mode'); }catch(e){}
     idbAllKeys().then(function(ks){
       ks.filter(function(k){ return String(k).indexOf('conv_')===0 || String(k).indexOf('img:')===0; })
         .forEach(function(k){ idbDelKey(k).catch(function(){}); });
@@ -8134,6 +9461,7 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='sbSync'){ toast('同步中…'); if(await sbSync()) toast('同步完成'); return; }
   if(e.target.id==='mCompactNow'){ closeDrawer(); manualCompact(); return; }
   if(e.target.id==='mStorageInfo'){ closeDrawer(); showStorageInfo(); return; }
+  if(e.target.id==='mDbMigrate'){ closeDrawer(); setTimeout(function(){ migrateToDb(); }, 200); return; }
   if(e.target.id==='mConvInfo'){ closeDrawer(); showConvInfo(); return; }
   if(e.target.id==='bgPick'){ $('#bgImage').click(); }
   if(e.target.id==='bgReset'){ S.bgImage=''; S.chatBg=''; saveS(); applyTheme(); renderSubTheme(); }
@@ -8418,6 +9746,20 @@ function pickAnyBackupFile(){
   inp.onchange = function(){
     var f = inp.files && inp.files[0];
     if(!f) return;
+    // 体积上限分两种：
+    // · .zip 是按条目切片读的（只解压需要的那个），几百 MB 也不会撑爆，给到 1GB；
+    // · .json / .mht / .html 要整份读进内存，给太高会闪退，所以按 150MB 卡。
+    var _nameLow0 = String(f.name || '').toLowerCase();
+    var _isZip0 = /\.zip$/.test(_nameLow0);
+    var _cap = _isZip0 ? 1024 * 1024 * 1024 : 150 * 1024 * 1024;
+    if(f.size > _cap){
+      toast('这个文件 ' + Math.round(f.size/1048576) + ' MB，超过上限 ' +
+        Math.round(_cap/1048576) + ' MB。可以先在电脑上按日期拆小一点再导入');
+      return;
+    }
+    if(f.size > 25 * 1024 * 1024){
+      toast('文件较大（' + Math.round(f.size/1048576) + ' MB），正在处理，先别切走');
+    }
     var name = String(f.name || '').toLowerCase();
     if(/\.(mht|mhtml|html|htm)$/.test(name)){
       // 保存下来的网页：从里面挖出对话 JSON
@@ -8644,6 +9986,18 @@ $('#btnMute').addEventListener('click',function(){
 });
 
 /* ================= 主题/语言 ================= */
+// 锁住壁纸高度：只记录"最大"的视口高度，键盘弹起导致变矮时不更新
+var __maxVH = 0;
+function lockViewportHeight(){
+  try{
+    var h = window.innerHeight || 0;
+    if(h > __maxVH){
+      __maxVH = h;
+      document.documentElement.style.setProperty('--vph', h + 'px');
+    }
+  }catch(e){}
+}
+
 function applyTheme(){
   var th=S.theme;
   if(th==='system'){
@@ -9222,6 +10576,20 @@ async function pullLatestHtml(wantVer){
   }
   throw new Error('没有线路给出新版本');
 }
+// 版本号比较：按数字段逐个比，"3.0.97" > "3.0.92"
+// 不能用 !== 判断——装了新版的会被要求装旧版
+function verCompare(a, b){
+  var pa = String(a||'').split(/[.\-+_]/).map(function(x){ var n=parseInt(x,10); return isNaN(n)?0:n; });
+  var pb = String(b||'').split(/[.\-+_]/).map(function(x){ var n=parseInt(x,10); return isNaN(n)?0:n; });
+  var n = Math.max(pa.length, pb.length);
+  for(var i = 0; i < n; i++){
+    var x = pa[i] || 0, y = pb[i] || 0;
+    if(x > y) return 1;
+    if(x < y) return -1;
+  }
+  return 0;
+}
+
 function apkVersionNow(){
   try{ if(window.DSApp && window.DSApp.apkVersion) return String(window.DSApp.apkVersion()||''); }catch(e){}
   return String(window.__apkVer || '');
@@ -9296,7 +10664,9 @@ function checkUpdate(manual){
       try{
         var curApk = apkVersionNow();
         var latestApk = (j && j.apkVer) || '';
-        if(curApk && latestApk && curApk !== latestApk) needApkReinstall = true;
+        // 只有当前版本"落后于"目标版本才提示；
+        // 装得比目标新（比如装了 97、配置写 92）绝不能提示降级
+        if(curApk && latestApk && verCompare(curApk, latestApk) < 0) needApkReinstall = true;
       }catch(e){}
 
       if(needApkReinstall){
@@ -9357,7 +10727,7 @@ $('#updGo').addEventListener('click', function(){
     if(!/\/$/.test(base)) base += '/';
     url = base + 'deepseek.apk';
   }
-  try{ window.open(url, '_blank'); }catch(e){ location.href = url; }
+  openExternal(url);
 });
 $('#updLater').addEventListener('click', function(){
   localStorage.setItem('dsclone_seen_ver', latestVer || APP_VERSION);
@@ -9373,6 +10743,100 @@ setTimeout(function(){
     try{ toast('当前是离线页面：联网后从主站打开一次，历史对话会自动搬过来'); }catch(e){}
   }
 }, 3000);
+// 页面比配置旧时自动刷新一次：用户不用杀后台也能拿到新修复
+try{
+  fetch('version.json?t=' + Date.now(), {cache:'no-store'})
+    .then(function(r){ return r.json(); })
+    .then(function(j){
+      var lv = (j && j.ver) || '';
+      if(!lv) return;
+      if(lv !== APP_VERSION && !sessionStorage.getItem('ds_auto_reload_' + lv)){
+        sessionStorage.setItem('ds_auto_reload_' + lv, '1');
+        setTimeout(function(){ location.reload(); }, 900);
+      }
+    }).catch(function(){});
+}catch(e){}
+
+// 切后台 / 关页面前强制落盘，避免"聊完退出就没了"
+try{
+  document.addEventListener('visibilitychange', function(){
+    if(document.visibilityState === 'hidden') flushAllSaves();
+  });
+  window.addEventListener('pagehide', flushAllSaves);
+  window.addEventListener('beforeunload', flushAllSaves);
+}catch(e){}
+
+// 启动自愈：数据库里显示 0 条的对话，回旧存储读一次补进去
+// （之前迁移时"读失败也标记已搬"，导致这些对话点开是空的）
+async function repairEmptyDbConvs(){
+  if(!DB_ON) return 0;
+  var targets = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; });
+  if(!targets.length) return 0;
+  var fixed = 0;
+  for(var i = 0; i < targets.length; i++){
+    var meta = targets[i];
+    try{
+      var rec = await readConvRecord('conv_' + meta.id);
+      if(rec && rec.msgs && rec.msgs.length){
+        await dbPutConv({ id:rec.id, title:rec.title || meta.title || '', ts:rec.ts || meta.ts || 0, pinned:!!rec.pinned, extra:'' });
+        await dbAppendMsgs(rec, 0);
+        meta._dbn = rec.msgs.length;
+        fixed++;
+      }
+    }catch(e){}
+    if(i % 5 === 4) await new Promise(function(r){ setTimeout(r, 0); });
+  }
+  if(fixed){ try{ renderConvs(); }catch(e){} }
+  return fixed;
+}
+
+// 新用户兜底：首次探测插件可能还没就绪，4 秒后再试一次。
+// 没有历史数据的人直接启用新存储，新对话一出生就进数据库。
+setTimeout(async function(){
+  try{
+    if(localStorage.getItem('ds_db_mode') === '1') return;
+    if(!await dbInit()) return;
+    var hasOld = (convs || []).some(function(c){ return c && c.id && !c._fromDb; });
+    if(!hasOld){ localStorage.setItem('ds_db_mode', '1'); }
+  }catch(e){}
+}, 4000);
+
+// 启动后自愈：先把"库里为空但本地有"的对话补回去
+setTimeout(function(){
+  try{ repairEmptyDbConvs().then(function(n){ if(n) toast('已修复 ' + n + ' 条对话'); }); }catch(e){}
+}, 3000);
+
+// 启动后自愈：列表空或明显偏少 → 从对话文件反推
+setTimeout(function(){
+  try{
+    if(_fsMode && (!convs.length)) { rebuildListFromFiles().then(function(n){ if(n) toast('已从本机恢复 ' + n + ' 条对话'); }); }
+  }catch(e){}
+}, 1500);
+
+// 自限开关：上次读旧库后很快就重启（大概率是撑崩了）→ 以后不再自动读旧库
+try{
+  var _lrAt = +(localStorage.getItem('ds_legacy_read_at') || 0);
+  if(_lrAt && Date.now() - _lrAt < 8000 && !localStorage.getItem('ds_legacy_read_at_ok')){
+    var _cnt = +(localStorage.getItem('ds_legacy_read_cnt') || 0) + 1;
+    localStorage.setItem('ds_legacy_read_cnt', String(_cnt));
+    if(_cnt >= 2) localStorage.setItem('ds_no_legacy_read', '1');
+  }else{
+    localStorage.removeItem('ds_legacy_read_at_ok');
+  }
+  localStorage.setItem('ds_legacy_read_at_ok', '1');
+}catch(e){}
+
+// 自动迁移暂时停用（出现过"更新后聊天不见"的反馈）。
+// 现在只保留数据管理里的「立即完成存储升级」，由用户主动触发，风险可控。
+// 恢复前需要先验证：迁移过程中列表不丢、退出重进仍能看到全部对话。
+
+// 壁纸高度锁定
+try{
+  lockViewportHeight();
+  window.addEventListener('resize', lockViewportHeight);
+  window.addEventListener('orientationchange', function(){ __maxVH = 0; setTimeout(lockViewportHeight, 300); });
+}catch(e){}
+
 setTimeout(function(){ checkUpdate(false); }, 2500);
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
@@ -9445,7 +10909,11 @@ function anyLayerOpen(){
     });
     // 顺带取一下安装包版本号（原来靠旧包的 DSApp 桥，新包没有）
     if(AppP.getInfo){
-      AppP.getInfo().then(function(info){ window.__apkVer = (info && info.version) || ''; }).catch(function(){});
+      AppP.getInfo().then(function(info){
+        window.__apkVer = (info && info.version) || '';
+        var row = document.getElementById('apkVerRow');
+        if(row) row.textContent = window.__apkVer || '未知';
+      }).catch(function(){});
     }
   }catch(e){}
 })();
@@ -9493,9 +10961,15 @@ function showV3Notice(){
   var seen = false;
   try{ seen = !!localStorage.getItem(KEY); }catch(e){ seen = false; }
 
-  // 测试开关：地址后面加 ?v3=1 就强制弹（任何设备都弹，用来预览效果）
-  var force = /[?&]v3=1\b/.test(location.search || '');
-  if(force){ seen = false; try{ localStorage.removeItem(KEY); }catch(e){} }
+  // 测试开关：
+  //   ?v3=1 → 预览「第一次」（10 秒倒计时）
+  //   ?v3=2 → 预览「之后每次打开」（不强制，随时能关）
+  var _q = location.search || '';
+  var force = /[?&]v3=[12]\b/.test(_q);
+  if(force){
+    seen = /[?&]v3=2\b/.test(_q);          // v3=2 时当作已经看过
+    if(!seen){ try{ localStorage.removeItem(KEY); }catch(e){} }
+  }
 
   if(!force){
     // 只在 App 里弹，网页版（含 iPhone）完全看不到
@@ -9559,7 +11033,10 @@ function showV3Notice(){
 
   document.getElementById('v3Go').onclick = function(){
     close();
-    try{ window.open('https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk', '_blank'); }catch(e){}
+    // GitHub 直连在国内经常打不开，优先走加速镜像；镜像挂了再用原链
+    var GH = 'https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk';
+    var MIRROR = 'https://gh-proxy.com/' + GH;
+    openExternal(MIRROR);
     toast('下载完成后直接覆盖安装');
   };
 }
@@ -9580,6 +11057,25 @@ function showV3Notice(){
           _storeState.idb = '浏览器存储';
         }
       }catch(e){ _fsMode = false; }
+      if(window.__rescued){
+        // 关键：搬完之后把列表重新读一遍并刷新界面，否则弹了提示但列表还是空的
+        try{
+          var lmap2 = await fsRead('convs') || {};
+          var arr2 = Object.keys(lmap2).map(function(k){ return lmap2[k]; })
+                     .filter(function(c){ return c && c.id; })
+                     .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+          if(arr2.length){
+            convs = arr2;
+            try{ saveC(); }catch(e){}
+            renderConvs(); updateHeadTitle();
+          }
+        }catch(e){}
+      }
+      if(window.__rescuedOk){
+        setTimeout(function(){ toast('已找回 ' + window.__rescued + ' 条历史对话，请看列表'); }, 1500);
+      }else if(window.__rescued){
+        setTimeout(function(){ toast('发现 ' + window.__rescued + ' 条历史对话，可在「存储诊断」找回'); }, 1500);
+      }
 
       // 全量扫描恢复：把库里所有可能的对话都捞出来
       var keys = await idbAllKeys().catch(function(){ return []; });
@@ -9598,7 +11094,41 @@ function showV3Notice(){
         }catch(e){}
       }
       var mainData = await idbGet('convs').catch(function(){ return null; });
-      var cached = await loadConvCaches().catch(function(){ return []; });
+      // 已启用新存储：列表以数据库为准，再和旧的合并不是覆盖
+      try{
+        await dbInit();
+        // 无条件合并数据库里的列表：迁移期间新建的对话可能只写进了数据库，
+        // 之前这里要求"已启用新存储"才合并，导致最新那条时不时从列表消失。
+        if(DB_ON){
+          var dl0 = await dbListConvs();
+          if(dl0 && dl0.length){
+            var merged = {}, base = Array.isArray(mainData) ? mainData : [];
+            base.forEach(function(x){ if(x && x.id) merged[x.id] = x; });
+            dl0.forEach(function(x){ merged[x.id] = x; });
+            mainData = Object.keys(merged).map(function(k4){ return merged[k4]; });
+          }
+        }
+      }catch(e){}
+      // 两边列表合并：文件存储里有一份、浏览器旧库里可能还有一份。
+      // 不合并的话，存储模式一旦来回切，用户就会看到"对话时有时无"。
+      try{
+        var legacyList = await rawGet('convs').catch(function(){ return null; });
+        if(Array.isArray(legacyList) && legacyList.length){
+          var m0 = {};
+          (Array.isArray(mainData) ? mainData : []).forEach(function(x){ if(x && x.id) m0[x.id] = x; });
+          legacyList.forEach(function(x){
+            if(!x || !x.id) return;
+            var cur0 = m0[x.id];
+            if(!cur0) { m0[x.id] = { id:x.id, title:x.title, ts:x.ts, pinned:x.pinned }; }
+            else if((x.ts||0) > (cur0.ts||0)) { cur0.ts = x.ts; cur0.title = cur0.title || x.title; }
+          });
+          mainData = Object.keys(m0).map(function(k3){ return m0[k3]; });
+        }
+      }catch(e){}
+      // 关键改动：启动时不再把所有对话的正文都读进内存。
+      // 以前这里会加载全部对话（有人 5 万条消息），一启动就吃光内存，表现为卡顿和闪退。
+      // 现在只用列表元数据；点开某条对话时才读它的正文，读过的留在内存里秒开。
+      var cached = [];
       // 上次关闭时来不及写入 IndexedDB 的紧急快照（localStorage 同步兜底）
       var em = null;
       try{ em = JSON.parse(localStorage.getItem(EM_KEY) || 'null'); }catch(e){}
@@ -9617,7 +11147,18 @@ function showV3Notice(){
           var o=map[c.id];
           if(!o){ map[c.id]=c; return; }
           var cLen=(c.msgs||[]).length, oLen=(o.msgs||[]).length;
-          var keep = (cLen >= oLen) ? c : o;
+          // 按"最后一条消息的时间"判断谁更新：
+          // 大退时写的同步快照可能条数少但内容最新，按条数比会把它丢掉。
+          function lastTs(x){
+            var a=(x.msgs||[]);
+            for(var qi=a.length-1; qi>=0; qi--){ if(a[qi] && a[qi].ts) return a[qi].ts; }
+            return 0;
+          }
+          var cT=lastTs(c), oT=lastTs(o);
+          var keep;
+          if(cT > oT) keep = c;
+          else if(oT > cT) keep = o;
+          else keep = (cLen >= oLen) ? c : o;
           keep.pinned = !!(c.pinned || o.pinned);
           if(c.titleManual || o.titleManual) keep.titleManual = true;
           if(c.titleGen && !keep.titleGen) keep.titleGen = c.titleGen;
@@ -9625,11 +11166,13 @@ function showV3Notice(){
         }
         all.forEach(mergeConv);
         convs.forEach(mergeConv);
+        // 列表元数据（无 msgs）也要保留，不能因为还没有正文就过滤掉——
+        // 否则没加载过正文的对话会集体"消失"，只显示碰巧带 msgs 的那条
         convs = Object.keys(map).map(function(k){ return map[k]; })
-                  .filter(function(c){ return Array.isArray(c.msgs); })
+                  .filter(function(c){ return c && c.id; })
                   .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
         renderConvs(); renderChat(); updateHeadTitle();
-        try{ setTimeout(function(){ showV3Notice(); }, 900); }catch(e){}
+        // 3.0 说明弹窗已关掉（函数保留，想看可手动调 showV3Notice()）
         // 新装第一次打开：确认成年（沉浸模式本来就是默认开着的）；老用户不打扰
         try{
           if(!localStorage.getItem('dsclone_age_ok')){
@@ -9747,151 +11290,216 @@ try{ initCustomFonts(); }catch(e){}
 </script>
 <!--DSPLUGIN:START-->
 <script id="dsNativePkg" type="text/plain">
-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
-CSSQQAIJJJBAAgkkkEACCSRw4vAfG1UkqACgAAA=
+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
 </script>
 <!--DSPLUGIN:END-->
 </body>
