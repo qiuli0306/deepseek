@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 16:14';
+var APP_VERSION='2026-12-05 17:37';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1450,6 +1450,20 @@ async function deleteConvRecord(id){
   _chunkCount[base] = 0;
 }
 
+// 删对话时，同步清掉 localStorage 的紧急快照。
+// 之前漏了这一步：快照里还留着这条对话，下次启动 bootStorage 会把它从快照里捞回来，
+// 表现为「删掉的对话退出再进又出现」。
+function clearEmergencyFor(id){
+  try{
+    var em = null;
+    try{ em = JSON.parse(localStorage.getItem(EM_KEY) || 'null'); }catch(e){}
+    if(em && em.id === id){
+      localStorage.removeItem(EM_KEY);
+      localStorage.removeItem(EM_KEY + '_at');
+    }
+  }catch(e){}
+}
+
 /* ============ 存储分发层 ============
    两个后端：
      · 浏览器 IndexedDB —— iPhone / 电脑浏览器走这条
@@ -1579,11 +1593,25 @@ async function dbPutConv(c){
 async function dbAppendMsgs(c, fromIndex){
   if(!DB_ON || !c || !c.id) return false;
   try{
-    var start = (fromIndex == null) ? 0 : fromIndex;
-    var part = (c.msgs || []).slice(start).map(msgToRow);
+    // 以「数据库里真实的消息条数」做游标，而不是靠内存 __dbSaved。
+    // 后者在 JSON 迁来 / 列表合并 / 重启之间容易错位：
+    //   · 错位成「太大」→ 这次 append 空 → 新消息只进 JSON，下次启动以库为准 → 消息消失
+    //   · 错位成「太小」→ 重复 append → 库里同一条消息写两遍 → 消息出现两次
+    var dbCnt = 0;
+    try{
+      var cnt = await DBAPI.getMsgs({ convId:String(c.id), limit:1, offset:0 });
+      if(cnt && typeof cnt.total === 'number') dbCnt = cnt.total;
+    }catch(e){}
+    var msgs = c.msgs || [];
+    // 只追加库里还没有的那一段，天然不重不漏
+    var part = msgs.slice(dbCnt).map(msgToRow);
     if(!part.length) return true;
     var r = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(part) });
-    return !!(r && r.ok);
+    if(r && r.ok){
+      c.__dbSaved = msgs.length;
+      return true;
+    }
+    return false;
   }catch(e){ return false; }
 }
 
@@ -2231,6 +2259,99 @@ function emergencySnapshot(){
         localStorage.setItem(EM_KEY, json);
       }
     }
+  }catch(e){}
+}
+
+// ===== 流式检查点：大退不丢正在生成的回复 =====
+// 只写「当前这一条 AI 回复」，不是全量对话 —— 之前 syncFlush('stream') 错在全量
+// stringify 整个对话（几 MB），所以卡；这里单条也就几十 KB，2 秒一次完全无感。
+// localStorage 是同步写，返回时一定落盘，进程被杀也不丢（和 Kelivo 的 checkpoint 同理）。
+function streamCheckpoint(c, ai){
+  try{
+    if(!c || !ai || !c.id) return;
+    var key = 'streamckpt_' + c.id;
+    var snap = {
+      id: c.id,
+      title: c.title || '',
+      seq: (c.msgs && c.msgs.length) ? c.msgs.length - 1 : 0,
+      content: ai.content || '',
+      reasoning: ai.reasoning || '',
+      think: !!ai.think,
+      model: ai.model || '',
+      ts: ai.ts || Date.now()
+    };
+    var json = JSON.stringify(snap);
+    if(json.length < 1.5 * 1024 * 1024){   // 单条回复过长就不写，避免撑爆 5MB 上限
+      localStorage.setItem(key, json);
+      localStorage.setItem(key + '_at', String(Date.now()));
+    }
+  }catch(e){}
+}
+function clearStreamCheckpoint(convId){
+  try{
+    if(!convId) return;
+    localStorage.removeItem('streamckpt_' + convId);
+    localStorage.removeItem('streamckpt_' + convId + '_at');
+  }catch(e){}
+}
+// 启动时收集上次大退留下的检查点，等打开对应对话时合并回去
+function collectStreamCheckpoints(){
+  try{
+    window.__streamRecover = window.__streamRecover || {};
+    for(var i = 0; i < localStorage.length; i++){
+      var k = null;
+      try{ k = localStorage.key(i); }catch(e){}
+      if(!k || k.indexOf('streamckpt_') !== 0 || k.indexOf('_at') >= 0) continue;
+      var convId = k.slice('streamckpt_'.length);
+      try{
+        var snap = JSON.parse(localStorage.getItem(k) || 'null');
+        if(snap && snap.content && !window.__streamRecover[convId]){
+          window.__streamRecover[convId] = snap;
+        } else {
+          localStorage.removeItem(k);
+          localStorage.removeItem(k + '_at');
+        }
+      }catch(e){}
+    }
+  }catch(e){}
+}
+// 打开对话、把正文读进 meta.msgs 之后调用：把大退时没收完的那条回复补回来
+function applyStreamRecover(meta, convId){
+  try{
+    var snap = window.__streamRecover && window.__streamRecover[convId];
+    if(!snap || !snap.content) return;
+    var msgs = meta.msgs || [];
+    var lastA = null;
+    for(var i = msgs.length - 1; i >= 0; i--){
+      if(msgs[i] && msgs[i].role === 'assistant'){ lastA = msgs[i]; break; }
+    }
+    // 已经落盘过（回复完整了）→ 只是检查点没来得及清，跳过
+    if(lastA && lastA.content === snap.content){
+      delete window.__streamRecover[convId];
+      clearStreamCheckpoint(convId);
+      return;
+    }
+    // 最后一条是空的 assistant 占位（流式走到一半被杀的残留）→ 填充
+    if(lastA && !(lastA.content || lastA.reasoning)){
+      lastA.content = snap.content;
+      if(snap.reasoning) lastA.reasoning = snap.reasoning;
+      if(snap.think) lastA.think = true;
+      if(snap.model) lastA.model = snap.model;
+      if(snap.ts) lastA.ts = snap.ts;
+    } else {
+      // 没有这条回复 → 补一条 assistant
+      msgs.push({
+        role: 'assistant',
+        content: snap.content,
+        reasoning: snap.reasoning || '',
+        think: !!snap.think,
+        model: snap.model || '',
+        ts: snap.ts || Date.now()
+      });
+    }
+    delete window.__streamRecover[convId];
+    clearStreamCheckpoint(convId);
+    try{ saveC(); }catch(e){}
   }catch(e){}
 }
 
@@ -2967,7 +3088,11 @@ document.addEventListener('click',function(e){
     convs=convs.filter(function(c){ return !multiSel.has(c.id); });
     if(multiSel.has(curId)){ curId=null; }
     multiMode=false; multiSel.clear();
-    _delIds.forEach(function(did){ try{ deleteConvRecord(did).catch(function(){}); }catch(e){} });
+    _delIds.forEach(function(did){
+      try{ deleteConvRecord(did).catch(function(){}); }catch(e){}
+      try{ if(DB_ON && DBAPI) DBAPI.delConv({ id:String(did) }).catch(function(){}); }catch(e){}
+      clearEmergencyFor(did);
+    });
     saveC(); saveListNow(); renderConvs(); renderChat(); updateHeadTitle();
   }
 });
@@ -7206,9 +7331,13 @@ async function send(text, retryIndex, skipPush){
         }
       }
       scrollBottom();
-      // 流式期间不在这里写盘：saveConvRecord 会全量序列化消息，
-      // 长对话时每 2 秒一次会把主线程卡住，正好造成「停一下蹦一大段」。
-      // 落盘交给 turn-end 的 saveC + syncFlush，以及切后台的 visibilitychange。
+      // 流式检查点：只把「当前这一条回复」写进 localStorage，2 秒一次，防大退丢。
+      // 跟之前 saveConvRecord 全量序列化的区别：单条几十 KB，写起来无感，不卡流式。
+      var _ckNow = Date.now();
+      if(_ckNow - (window.__lastStreamCkpt || 0) > 2000){
+        window.__lastStreamCkpt = _ckNow;
+        try{ streamCheckpoint(c, ai); }catch(e){}
+      }
     });
   }
   async function postChat(){
@@ -7348,6 +7477,7 @@ async function send(text, retryIndex, skipPush){
     if(doWaifu){ ai.segs=splitSentences(ai.content); ai.shown=1; }
     saveC();
     try{ syncFlush('turn-end'); }catch(e){}   // 大退也不丢：同步写一份
+    try{ clearStreamCheckpoint(c.id); }catch(e){}   // 回复完整落盘了，清掉流式检查点
     renderConvs(); updateHeadTitle();
     // 刚生成完的这条保持展开，免得正看着突然被折叠；
     // 重新打开对话时它会回到默认折叠状态（折叠状态只存在内存里）
@@ -8482,6 +8612,8 @@ $('#convs').addEventListener('click',function(e){
         if(meta._loadFails >= 3) meta._emptyConfirmed = 1;
       } else {
         meta._loadFails = 0;
+        // 大退时没收完的那条回复：正文读出来后补回去
+        try{ applyStreamRecover(meta, id); }catch(e){}
       }
       hideLoadMask();
       try{ renderChat(); renderConvs(); }catch(e){}
@@ -8504,6 +8636,8 @@ $('#convs').addEventListener('click',function(e){
         meta._compact = rec._compact;
         meta._trimDropped = rec._trimDropped;
         if(rec._rp) meta._rp = true;
+        // 大退时没收完的那条回复：正文读出来后补回去
+        try{ applyStreamRecover(meta, id); }catch(e){}
       } else {
         delete meta.msgs;
         meta._loadFails = (meta._loadFails || 0) + 1;
@@ -8705,9 +8839,11 @@ $('#convMenu').addEventListener('click',function(e){
     if(!confirm('删除这条对话？')) return;
     convs=convs.filter(function(x){ return x.id!==id; });
     if(curId===id){ curId=null; renderChat(); updateHeadTitle(); }
-    // 关键：同时删掉这条对话的单独缓存，否则重开会被恢复
+    // 关键：三个地方一起删干净（JSON 文件 + 数据库 + 紧急快照），
+    // 漏任何一个，重开都会把它恢复回来，表现为「删除的对话又出现」
     try{ deleteConvRecord(id).catch(function(){}); }catch(e){}
     try{ if(DB_ON && DBAPI) DBAPI.delConv({ id:String(id) }).catch(function(){}); }catch(e){}
+    clearEmergencyFor(id);
     saveC(); saveListNow(); renderConvs();
   }
 });
@@ -11160,7 +11296,10 @@ function showV3Notice(){
           else if(oT > cT) keep = o;
           else keep = (cLen >= oLen) ? c : o;
           keep.pinned = !!(c.pinned || o.pinned);
-          if(c.titleManual || o.titleManual) keep.titleManual = true;
+          // 手动改过的标题必须连同文字一起保留，否则重命名后退出再进，
+          // 合并时选了「消息多但标题旧」的那份，标题又被顶回旧名。
+          if(o.titleManual){ keep.title = o.title; keep.titleManual = true; }
+          else if(c.titleManual){ keep.title = c.title; keep.titleManual = true; }
           if(c.titleGen && !keep.titleGen) keep.titleGen = c.titleGen;
           map[c.id] = keep;
         }
@@ -11171,6 +11310,7 @@ function showV3Notice(){
         convs = Object.keys(map).map(function(k){ return map[k]; })
                   .filter(function(c){ return c && c.id; })
                   .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
+        collectStreamCheckpoints();   // 收集上次大退留下的流式检查点，等打开对话时合并
         renderConvs(); renderChat(); updateHeadTitle();
         // 3.0 说明弹窗已关掉（函数保留，想看可手动调 showV3Notice()）
         // 新装第一次打开：确认成年（沉浸模式本来就是默认开着的）；老用户不打扰
