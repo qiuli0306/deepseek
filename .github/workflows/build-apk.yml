@@ -4,11 +4,14 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    # 只有真改了「要重新装包才能生效」的东西才构建。
+    # 网页（index.html）改完用户刷新就有，不用重装，所以不放在这里——
+    # 否则每传一次网页就多一个 APK，版本号白涨，用户看到版本不一样还以为要更新。
     paths:
       - 'package.json'
       - 'capacitor.config.json'
       - 'www/**'
-      - 'index.html'
+      - 'plugins/**'
       - '.github/workflows/build-apk.yml'
 
 jobs:
