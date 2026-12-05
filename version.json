@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-05 14:07",
+  "ver": "2026-12-05 14:22",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-05 14:22",
+      "notes": [
+        "图片附件凭据过期时（换过 Key 或放太久）会自动改用新方式重发，不再卡在报错上",
+        "这类报错的提示改成了中文，说清怎么处理"
+      ]
+    },
     {
       "ver": "2026-12-05 14:07",
       "notes": [

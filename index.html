@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 14:07';
+var APP_VERSION='2026-12-05 14:22';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -6177,6 +6177,11 @@ function humanError(status, raw){
     return '内容触发了平台的审核，换个说法试试';
   }
 
+  // 附件 id 失效（换过 key / 放久了，id 不再属于当前账号）
+  if(low.indexOf('file_id')>=0 || low.indexOf('file not found')>=0 || low.indexOf('not created under')>=0){
+    return '图里带的附件凭据过期了（换了 Key 或放置时间太久都会这样）。\n· 重新发一次这条消息就好，图会跟着重建\n· 之后的对话会自动改用新方式，不用手动处理';
+  }
+
   // 余额
   if(status===402 || low.indexOf('insufficient balance')>=0 || low.indexOf('insufficient_quota')>=0){
     return '账户余额不足，请到服务商后台充值';
@@ -6576,7 +6581,8 @@ function buildMessagesCore(c, startAt){
 
           keepImgs.forEach(function(src, _ix){
             var _fid = (m.imgFileIds && m.imgFileIds[_ix]) || '';
-            if(_fid){
+            // 受了 __fileIdOff 约束：file_id 失效后整批停用，否则每轮都带废 id
+            if(_fid && !window.__fileIdOff){
               parts.push({type:'file', file_id:_fid});
               return;
             }
@@ -7221,8 +7227,18 @@ async function send(text, retryIndex, skipPush){
     // 保证这次对话不会因为附件读不到而整条失败
     if(!res.ok && !window.__fileIdOff){
       var _peek=''; try{ _peek=await res.clone().text(); }catch(e){}
-      if(/file_id|file_data|file not found|invalid file|unsupported file/i.test(_peek||'')){
+      if(/file_id|file_data|file not found|invalid file|unsupported file|do not exist|not created under/i.test(_peek||'')){
         window.__fileIdOff = true;
+        // file_id 是跟账号绑的：换过 key、或放久了，整批一起作废。
+        // 把这条对话里存着的 id 清干净，否则以后每轮都带着废 id 再撞一次。
+        try{
+          (c.msgs||[]).forEach(function(_m){
+            if(!_m) return;
+            if(_m.imgFileIds) _m.imgFileIds = [];
+            if(_m.files) _m.files.forEach(function(_f){ if(_f) _f.fileId = ''; });
+          });
+          saveC();
+        }catch(e){}
         _msgs = buildMessages(c);
         body.messages = _msgs;
         res = await postChat();
