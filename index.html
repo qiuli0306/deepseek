@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-04 23:49';
+var APP_VERSION='2026-12-05 14:07';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -11118,7 +11118,7 @@ function showV3Notice(){
                   .filter(function(c){ return c && c.id; })
                   .sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
         renderConvs(); renderChat(); updateHeadTitle();
-        try{ setTimeout(function(){ showV3Notice(); }, 900); }catch(e){}
+        // 3.0 说明弹窗已关掉（函数保留，想看可手动调 showV3Notice()）
         // 新装第一次打开：确认成年（沉浸模式本来就是默认开着的）；老用户不打扰
         try{
           if(!localStorage.getItem('dsclone_age_ok')){
