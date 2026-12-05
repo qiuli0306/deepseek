@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-05 17:37';
+var APP_VERSION='2026-12-05 18:14';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1246,6 +1246,15 @@ async function saveConvRecord(c){
   if(!c) return false;
   var base = 'conv_' + (c.id || 'cur');
   var ms = c.msgs || [];
+
+  // DB 模式的部分载入（__dbOffset>0 表示前面还有没加载的消息）：
+  // 内存里只有尾部，绝不能写全量 JSON，否则会把前面几万条截成只剩尾部一小段。
+  // DB 自己已经通过 dbAppendMsgs 以真实条数增量持久化，这里直接跳过 JSON 兜底——
+  // 这就是「每次丢的都是特别长的对话」的根因之一。
+  if((c.__dbOffset || 0) > 0){
+    try{ markSaveOk(); }catch(e){}
+    return true;
+  }
 
   // 只载入了尾部时（__tailFrom>0），绝不能把内存里的这段当全部写回去，
   // 否则前面的几万条会被截掉——就是"长对话新聊的几句也不见了"的原因。
@@ -5178,6 +5187,59 @@ async function importDeepSeekZip(file, onProgress){
 }
 
 // ===== 存储诊断：扫描 IndexedDB 里所有残留对话 =====
+// ===== 找「标题在、正文空」的对话 =====
+// 列表里有这一条，但数据库里一条消息都没有 → 点开就是空白，还会弹「正文没能读出来」。
+// 成因多半是迁移时只搬了元数据（conversations 表），正文（messages 表）没搬成功。
+async function findShellConvs(){
+  if(!DB_ON || !DBAPI) return [];
+  var out = [];
+  for(var i = 0; i < (convs || []).length; i++){
+    var m = convs[i];
+    if(!m || !m.id) continue;
+    if(m.msgs && m.msgs.length) continue;      // 已经在内存里的跳过
+    var total = 0;
+    try{
+      var r = await DBAPI.getMsgs({ convId:String(m.id), limit:1, offset:0 });
+      if(r && r.ok) total = r.total || 0;
+    }catch(e){}
+    if(total === 0) out.push({ id:m.id, title:m.title || '', ts:m.ts || 0 });
+    if(i % 10 === 9) await new Promise(function(r){ setTimeout(r, 0); });
+  }
+  return out;
+}
+
+// 把空壳对话的正文从「对话文件 / 浏览器旧库」补回数据库
+async function repairShellConvs(list, onProgress){
+  var fixed = 0, failed = [];
+  for(var i = 0; i < list.length; i++){
+    var it = list[i];
+    var ok = false;
+    try{
+      var rec = null;
+      // ① 先读当前存储后端里的对话文件（文件 / IndexedDB 都走这个）
+      try{ rec = await readConvRecord('conv_' + it.id); }catch(e){}
+      // ② 再试浏览器旧库（迁移没搬全时，正文往往还躺在这里）
+      if(!rec || !rec.msgs || !rec.msgs.length){
+        try{ rec = await readLegacyConvFull('conv_' + it.id); }catch(e){}
+      }
+      if(rec && rec.msgs && rec.msgs.length){
+        await dbPutConv({ id:it.id, title:rec.title || it.title || '', ts:rec.ts || it.ts || 0, pinned:!!rec.pinned, extra:'' });
+        if(DBAPI && DBAPI.replaceMsgs){
+          await DBAPI.replaceMsgs({ convId:String(it.id), msgsJson:JSON.stringify(rec.msgs.map(msgToRow)) });
+        }
+        var mm = null;
+        for(var k = 0; k < convs.length; k++){ if(convs[k].id === it.id){ mm = convs[k]; break; } }
+        if(mm){ mm._dbn = rec.msgs.length; mm.__dbSaved = rec.msgs.length; mm._loadFails = 0; delete mm._emptyConfirmed; }
+        fixed++; ok = true;
+      }
+    }catch(e){}
+    if(!ok) failed.push(it);
+    if(onProgress) onProgress(i + 1, list.length);
+    if(i % 5 === 4) await new Promise(function(r){ setTimeout(r, 0); });
+  }
+  return { fixed: fixed, failed: failed };
+}
+
 async function runStorageDiag(){
   var mask = document.createElement('div');
   mask.style.cssText = 'position:fixed;left:0;right:0;top:0;bottom:0;z-index:99999;background:rgba(0,0,0,.66);display:flex;align-items:center;justify-content:center;padding:20px';
@@ -5261,6 +5323,10 @@ async function runStorageDiag(){
     try{ listData = await idbGet('convs'); }catch(e){}
     var listCount = Array.isArray(listData) ? listData.length : 0;
 
+    // 扫一遍「标题在、正文空」的对话（会逐个查数据库条数）
+    var shells = [];
+    try{ shells = await findShellConvs(); }catch(e){ shells = []; }
+
     var html = '<div style="font-weight:700;font-size:16px;margin-bottom:14px">存储诊断结果</div>';
     html += '<div style="background:#f5f7ff;border-radius:10px;padding:12px;margin-bottom:14px;font-size:13px">';
     html += '本地数据库里的对话：<b style="color:#4d6bfe">' + recoveredIds.length + '</b> 个<br>';
@@ -5269,11 +5335,15 @@ async function runStorageDiag(){
     html += '当前显示的：<b>' + convs.length + '</b> 个<br>';
     html += '浏览器旧库里的对话：<b style="color:' + (legacyIds.length? '#1e8e3e':'#888') + '">' + legacyIds.length + '</b> 个';
     if(skippedBig) html += '<br>超大对话（本次未扫描）：<b style="color:#d93025">' + skippedBig + '</b> 个';
-    try{
-      var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
-      if(emptyDb) html += '<br>新存储里为空的对话：<b style="color:#d93025">' + emptyDb + '</b> 个（会自动补回来）';
-    }catch(e){}
+    if(shells.length){
+      html += '<br>标题在、但正文是空的：<b style="color:#d93025">' + shells.length + '</b> 个（可修）';
+    }
     html += '</div>';
+
+    if(shells.length > 0){
+      html += '<button id="diagShellFix" style="width:100%;padding:12px;border:0;border-radius:10px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px">修复这 '+ shells.length +' 个空壳对话</button>';
+      html += '<div style="font-size:12px;color:#888;margin-bottom:10px;line-height:1.6">会试着从对话文件和浏览器旧库把正文找回来，补回数据库。找不到的会如实告诉你，不会编造。</div>';
+    }
 
     if(missing.length > 0){
       html += '<div style="color:#d93025;font-weight:600;margin-bottom:8px">发现有 '+ missing.length +' 个对话不在列表里</div>';
@@ -5319,6 +5389,18 @@ async function runStorageDiag(){
         if(arr.length){ convs = arr; saveC(); renderConvs(); updateHeadTitle(); }
       }catch(e){}
       toast(okN ? ('已搬回 ' + okN + ' 个对话，看列表') : '没搬成功，数据仍在旧库里');
+      try{ mask.parentNode.removeChild(mask); }catch(e){}
+    };
+
+    var sf = document.getElementById('diagShellFix');
+    if(sf) sf.onclick = async function(){
+      sf.disabled = true; sf.textContent = '正在修复…';
+      try{
+        var rr = await repairShellConvs(shells, function(done, total){ sf.textContent = '正在修复 ' + done + '/' + total + '…'; });
+        if(rr.fixed) toast('已补回 ' + rr.fixed + ' 条对话的正文');
+        if(rr.failed && rr.failed.length) toast('仍有 ' + rr.failed.length + ' 条没找到正文，可导出备份留底');
+        try{ renderConvs(); renderChat(); updateHeadTitle(); }catch(e){}
+      }catch(e){ toast('修复没完成：' + ((e && e.message) || '未知原因')); }
       try{ mask.parentNode.removeChild(mask); }catch(e){}
     };
 
