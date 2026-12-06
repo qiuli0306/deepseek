@@ -1008,7 +1008,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-06 06:09';
+var APP_VERSION='2026-12-06 20:24';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1484,8 +1484,11 @@ async function readConvRecord(key, onProgress){
       obj.msgs = all; delete obj.__chunks;
     } else {
       // 追加型增量（部分载入时只把新增的消息单独存成 conv_x#d*）
+      // 这里以前用 fsKeys()（只读文件目录）：IndexedDB 模式下增量的 key 根本列不出来，
+      // 结果长对话的新消息读不回来，__savedCount 也跟着算小，之后每次保存又把旧增量
+      // 当新消息重写一遍——增量越积越多、内容互相重叠，一旦能读出来就成了"消息重复两遍三遍"。
       try{
-        var dk = await fsKeys().catch(function(){ return []; });
+        var dk = await idbAllKeys().catch(function(){ return []; });
         var dkeys = dk.filter(function(k2){ return String(k2).indexOf(key + '#d') === 0; }).sort();
         for(var di = 0; di < dkeys.length; di++){
           var dm = null;
@@ -1523,6 +1526,23 @@ async function deleteConvRecord(id){
   var n = _chunkCount[base] || 0;
   try{ await idbDelKey(base); }catch(e){}
   for(var i = 0; i < n; i++){ try{ await idbDelKey(base + '#' + i); }catch(e){} }
+  // 增量 key（conv_x#d<时间戳>）也要删：以前只删了 #0 #1 这种分片，
+  // 没删 #d 开头的增量，长对话删除后残留的增量会被 readConvRecord 再拼回来。
+  try{
+    var _dk = await idbAllKeys().catch(function(){ return []; });
+    for(var _di = 0; _di < _dk.length; _di++){
+      if(String(_dk[_di]).indexOf(base + '#d') === 0){ try{ await idbDelKey(_dk[_di]); }catch(e){} }
+    }
+  }catch(e){}
+  // 浏览器旧库（IndexedDB）里的副本一并清掉：文件模式删除时只删了文件，
+  // 旧库里的同一对话还在，readConvRecord 的"回读旧库"会把它捞回来。
+  try{
+    await rawDelKey(base);
+    var _rk = await rawAllKeys().catch(function(){ return []; });
+    for(var _ri = 0; _ri < _rk.length; _ri++){
+      if(String(_rk[_ri]).indexOf(base) === 0){ try{ await rawDelKey(_rk[_ri]); }catch(e){} }
+    }
+  }catch(e){}
   _chunkCount[base] = 0;
 }
 
@@ -1670,18 +1690,17 @@ async function dbPutConv(c){
 async function dbAppendMsgs(c, fromIndex){
   if(!DB_ON || !c || !c.id) return false;
   try{
-    // 以「数据库里真实的消息条数」做游标，而不是靠内存 __dbSaved。
-    // 后者在 JSON 迁来 / 列表合并 / 重启之间容易错位：
-    //   · 错位成「太大」→ 这次 append 空 → 新消息只进 JSON，下次启动以库为准 → 消息消失
-    //   · 错位成「太小」→ 重复 append → 库里同一条消息写两遍 → 消息出现两次
-    var dbCnt = 0;
-    try{
-      var cnt = await DBAPI.getMsgs({ convId:String(c.id), limit:1, offset:0 });
-      if(cnt && typeof cnt.total === 'number') dbCnt = cnt.total;
-    }catch(e){}
     var msgs = c.msgs || [];
-    // 只追加库里还没有的那一段，天然不重不漏
-    var part = msgs.slice(dbCnt).map(msgToRow);
+    // 游标用 fromIndex（即 __dbSaved：内存里「已经写进库」的条数）。
+    // 这才是正确基准——部分载入的长对话，内存只有尾部，__dbSaved 恰好等于尾部条数，
+    // slice 之后就是新消息。
+    // 之前误用「数据库全量条数 dbCnt」：长对话 dbCnt=全量、内存=尾部，
+    // slice(全量) 越过数组末尾返回空，新消息一条都没写进去，表现为"长对话每次都丢"。
+    var start = (fromIndex == null) ? 0 : fromIndex;
+    // 游标越界（删过消息 / 合并后字段对不上）就从头补，宁可不丢新内容
+    if(start > msgs.length) start = 0;
+    if(start < 0) start = 0;
+    var part = msgs.slice(start).map(msgToRow);
     if(!part.length) return true;
     var r = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(part) });
     if(r && r.ok){
@@ -4904,17 +4923,22 @@ async function finishImport(conv, close, setMsg){
     try{
       await dbPutConv(conv);
       conv._fromDb = true;
-      conv.__dbSaved = 0;
-      var _B2 = 500;
-      for(var _bi2 = 0; _bi2 < conv.msgs.length; _bi2 += _B2){
-        var _p2 = conv.msgs.slice(_bi2, _bi2 + _B2).map(msgToRow);
-        var _r2 = await DBAPI.appendMsgs({ convId:String(conv.id), msgsJson:JSON.stringify(_p2) });
-        if(!_r2 || !_r2.ok) break;
-        await new Promise(function(r){ setTimeout(r, 0); });
+      if(exist && DBAPI && DBAPI.replaceMsgs){
+        // 已存在的对话：整表替换，绝不能再用 append。
+        // 之前不分新旧一律 append，重复导入同一条对话时会把整份消息再追加一遍，
+        // 库里同一条消息就变成两份、四份 —— 正是"找回/导入后消息重复两遍"的来源。
+        await DBAPI.replaceMsgs({ convId:String(conv.id), msgsJson:JSON.stringify(conv.msgs.map(msgToRow)) });
+      } else {
+        var _B2 = 500;
+        for(var _bi2 = 0; _bi2 < conv.msgs.length; _bi2 += _B2){
+          var _p2 = conv.msgs.slice(_bi2, _bi2 + _B2).map(msgToRow);
+          var _r2 = await DBAPI.appendMsgs({ convId:String(conv.id), msgsJson:JSON.stringify(_p2) });
+          if(!_r2 || !_r2.ok) break;
+          await new Promise(function(r){ setTimeout(r, 0); });
+        }
       }
-      var _c2 = await DBAPI.getMsgs({ convId:String(conv.id), limit:1, offset:0 }).catch(function(){ return null; });
-      conv.__dbSaved = (_c2 && typeof _c2.total === 'number') ? _c2.total : 0;
-      conv._dbn = conv.__dbSaved;
+      conv.__dbSaved = conv.msgs.length;
+      conv._dbn = conv.msgs.length;
     }catch(e){}
   }
   saveListNow();
@@ -5388,6 +5412,15 @@ async function runStorageDiag(){
       }catch(e){}
       var v = null;
       try{ v = await idbGet(k); }catch(e){ continue; }
+      // 分片的长对话：头部只有 __chunks，正文拆在 #0 #1 … 里。
+      // 直接 idbGet 拿不到 msgs，导致这类对话在诊断里永远抓不到，
+      // 表现出来就是"检查存储/恢复数据抓不到记录"。改用 readConvRecord 读（尾部+增量）。
+      if(v && v.id && v.__chunks && !(v.msgs && v.msgs.length)){
+        try{
+          var _fullc = await readConvRecord(k);
+          if(_fullc && _fullc.id && Array.isArray(_fullc.msgs)) v = _fullc;
+        }catch(e){}
+      }
       if(v && v.id && Array.isArray(v.msgs) && v.msgs.length){
         var prev = found[v.id];
         if(!prev || v.msgs.length > prev._n){
@@ -5526,24 +5559,38 @@ async function runStorageDiag(){
     if(rc) rc.onclick = async function(){
       rc.disabled = true; rc.textContent = '正在恢复…';
       var added = 0;
+      var restored = [];
       for(var m=0;m<missing.length;m++){
         var idm = missing[m];
         var full = null;
         try{ full = await idbGet(keyOf[idm]); }catch(e){ full = null; }
         if(!full){ await yieldToUI(); continue; }
         try{ await saveConvRecord(full); }catch(e){}
+        // 同步写数据库：以前只写文件，数据库里没有，列表（以库为准）照旧看不到，
+        // 表现为"点了恢复，列表还是空的"，甚至下次启动又被当成没恢复。
+        try{
+          if(DB_ON && full.id){
+            await dbPutConv(full);
+            if(DBAPI && DBAPI.replaceMsgs){
+              await DBAPI.replaceMsgs({ convId:String(full.id), msgsJson:JSON.stringify(full.msgs.map(msgToRow)) });
+            }
+            full._fromDb = true; full._dbn = (full.msgs || []).length;
+          }
+        }catch(e){}
+        restored.push({ id:full.id, title:full.title, ts:full.ts, pinned:full.pinned });
         full = null;
         added++;
         rc.textContent = '正在恢复 ' + added + '/' + missing.length + '…';
         await new Promise(function(r){ setTimeout(r, 0); });
       }
-      // 恢复完直接从存储重建列表，避免把正文塞回内存
+      // 把恢复的对话补进内存列表（只补不覆盖，避免丢掉数据库里原本就有的对话）
       try{
-        var nm = await fsRead('convs') || {};
-        var arr3 = Object.keys(nm).map(function(k2){ return nm[k2]; })
-                   .filter(function(c2){ return c2 && c2.id; })
-                   .sort(function(a2,b2){ return (b2.ts||0)-(a2.ts||0); });
-        if(arr3.length) convs = arr3;
+        var _have = {};
+        (convs||[]).forEach(function(c){ if(c && c.id) _have[c.id] = 1; });
+        restored.forEach(function(r){
+          if(r && !_have[r.id]){ convs.unshift({ id:r.id, title:r.title || '(无标题)', ts:r.ts || 0, pinned:!!r.pinned }); _have[r.id] = 1; }
+        });
+        convs.sort(function(a,b){ return (b.ts||0)-(a.ts||0); });
       }catch(e){}
       if(typeof saveListNow === 'function') saveListNow();
       renderConvs(); renderChat(); updateHeadTitle();
