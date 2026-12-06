@@ -482,6 +482,64 @@ body[data-theme="light"] .dialog{background:#fff}
 .dlg-actions button{flex:1;padding:11px;border-radius:12px;font-size:15px;background:var(--card2);color:var(--fg)}
 .dlg-actions button.primary{background:var(--blue);color:#fff}
 
+/* ===== 情况说明弹窗 ===== */
+#ntcMask{position:fixed;inset:0;background:rgba(8,10,16,.52);z-index:120;display:none;
+  align-items:center;justify-content:center;padding:18px 16px;transition:opacity .26s}
+#ntcMask.on{display:flex}
+#ntcMask.hide{opacity:0;pointer-events:none}
+#ntcCard{width:100%;max-width:368px;background:var(--card);border-radius:22px;color:var(--fg);
+  max-height:calc(100vh - 44px);display:flex;flex-direction:column;overflow:hidden;
+  box-shadow:0 18px 60px -12px rgba(0,0,0,.45);transition:opacity .26s,transform .26s}
+body[data-theme="light"] #ntcCard{background:#fff;box-shadow:0 18px 60px -12px rgba(24,36,72,.28)}
+#ntcCard.hide{opacity:0;transform:scale(.965);pointer-events:none}
+.ntc-hd{padding:24px 24px 0}
+.ntc-ico{width:44px;height:44px;border-radius:13px;background:linear-gradient(140deg,#5b7cff,#8aa4ff);
+  display:flex;align-items:center;justify-content:center;margin-bottom:13px;
+  box-shadow:0 6px 16px -4px rgba(91,124,255,.45)}
+.ntc-ttl{font-size:19px;font-weight:700;letter-spacing:.3px;line-height:1.5;color:var(--fg)}
+.ntc-body{padding:13px 24px 0;overflow-y:auto;-webkit-overflow-scrolling:touch;flex:1}
+.ntc-body::-webkit-scrollbar{width:0}
+#ntcCard p{margin:0 0 13px;font-size:14px;line-height:1.95;color:#3c4454;
+  letter-spacing:.2px;text-align:justify}
+body[data-theme="dark"] #ntcCard p{color:#b9c0cd}
+.ntc-sec{margin:19px 0 11px;font-size:12.5px;font-weight:700;color:var(--fg3);letter-spacing:1.2px}
+.ntc-tips{background:var(--card2);border-radius:13px;padding:14px 16px;margin:0 0 15px}
+.ntc-tips div{font-size:13.6px;line-height:1.95;color:#3c4454;display:flex;gap:9px}
+body[data-theme="dark"] .ntc-tips div{color:#b9c0cd}
+.ntc-tips div+div{margin-top:3px}
+.ntc-dot{color:var(--blue-txt);font-weight:700;flex:none}
+.ntc-linkbox{background:var(--blue-soft);border:1px solid var(--blue-soft);border-radius:13px;
+  padding:12px 13px;margin:0 0 10px}
+.ntc-url{font-size:12.4px;color:var(--blue-txt);word-break:break-all;line-height:1.65;
+  margin-bottom:10px;font-family:ui-monospace,Menlo,monospace}
+body[data-theme="light"] .ntc-linkbox{background:#f2f5fe;border-color:#dde5fb}
+body[data-theme="light"] .ntc-url{color:#3f5bd6}
+.ntc-cpbtn{width:100%;padding:10px;border:0;border-radius:9px;background:var(--blue);color:#fff;
+  font-size:13.5px;font-weight:600;letter-spacing:.4px}
+.ntc-cpbtn.ok{background:#2ba95b}
+.ntc-note{font-size:12.6px;color:#7b8494;line-height:1.85;margin:0 0 15px;text-align:justify}
+body[data-theme="dark"] .ntc-note{color:#8f97a6}
+.ntc-qr{background:var(--card2);border:1px solid var(--line);border-radius:15px;padding:16px;
+  text-align:center;margin:0 0 4px}
+body[data-theme="light"] .ntc-qr{background:#f9fafc;border-color:#edf0f6}
+.ntc-qr img{width:168px;height:168px;border-radius:10px;display:block;margin:0 auto 10px}
+.ntc-qrtx{font-size:12.2px;color:var(--fg3);letter-spacing:.6px}
+.ntc-ft{padding:14px 24px 20px;background:var(--card);border-top:1px solid var(--line)}
+body[data-theme="light"] .ntc-ft{background:#fff;border-color:#f2f4f8}
+#ntcOk{width:100%;padding:13px;border:0;border-radius:12px;background:var(--blue);color:#fff;
+  font-size:15px;font-weight:600;letter-spacing:.6px;transition:.18s}
+#ntcOk:disabled{background:#c6ccd9;color:#fff}
+body[data-theme="dark"] #ntcOk:disabled{background:#333a48;color:#8f97a6}
+.ntc-red{color:#d93a3a;font-weight:700}
+.ntc-tag18{display:inline-block;font-size:10.5px;font-weight:800;color:#e0483f;
+  border:1px solid #f0b6b1;background:#fdf1f0;border-radius:5px;padding:1px 5px;
+  margin-left:2px;vertical-align:1.5px;letter-spacing:.3px}
+.ntc-redbox{background:rgba(217,58,58,.08);border:1px solid rgba(217,58,58,.22);
+  border-radius:13px;padding:13px 15px;margin:0 0 15px}
+body[data-theme="light"] .ntc-redbox{background:#fdf4f3;border-color:#f3d3cf}
+.ntc-redbox .rt{font-size:13.4px;line-height:1.9;color:#c04a3f}
+.ntc-redbox .rt b{color:#d93a3a;font-weight:700}
+
 .legal{padding:18px 20px 40px;font-size:14px;line-height:1.85;color:var(--fg2)}
 .legal h3{font-size:14.5px;color:var(--fg);margin:22px 0 8px;font-weight:600}
 .legal p{margin:0 0 10px}
@@ -734,6 +792,46 @@ body[data-theme="dark"] .boot-bar{background:#2a2c31}
     <button data-cm="del" class="danger"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg><span>删除</span></button>
   </div>
 
+  <!-- 情况说明弹窗 -->
+  <div id="ntcMask">
+    <div id="ntcCard">
+      <div class="ntc-hd">
+        <div class="ntc-ico">
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8.4v5.4"/><circle cx="12" cy="17.2" r=".95" fill="#fff" stroke="none"/></svg>
+        </div>
+        <div class="ntc-ttl">关于近期数据错乱的情况说明</div>
+      </div>
+      <div class="ntc-body" id="ntcBody">
+        <p>本软件无公司主体、无任何盈利，自始至终由个人在业余时间开发维护。功能实现与缺陷修复，均由一名非计算机专业的大学生利用课余时间独立完成。</p>
+        <p>因迭代过程中补丁叠加过多，近期出现数据错乱的情况，给部分用户造成困扰，在此致歉。</p>
+        <div class="ntc-sec">数据安全的临时建议</div>
+        <div class="ntc-tips">
+          <div><span class="ntc-dot">·</span><span>重要对话请及时导出备份</span></div>
+          <div><span class="ntc-dot">·</span><span>或暂以短对话为主</span></div>
+        </div>
+        <p>若担心数据遗失，可暂用 DeepSeek 官方开源 demo，配置自身 API 后即可正常对话：</p>
+        <div class="ntc-linkbox">
+          <div class="ntc-url" id="ntcUrl">https://deepseek-ai.github.io/chat-demo/</div>
+          <button class="ntc-cpbtn" id="ntcCp">一键复制网址</button>
+        </div>
+        <p class="ntc-note">需说明的是，其内容审核标准与官方 App 一致，<span class="ntc-red">不具备 18+ 内容能力</span>。</p>
+        <div class="ntc-sec">后续计划</div>
+        <p>目前正从底层重新设计数据存取架构，完成后将发布新版本。界面样式与视觉呈现维持现状，<span class="ntc-red">内置破甲<span class="ntc-tag18">18+</span>完整保留</span>，无需额外设置，各类题材照常创作。</p>
+        <div class="ntc-redbox">
+          <div class="rt">新版本保留<b>18+ 内容生成</b>：无需任何配置，安装后即可直接使用，成人向与剧情向创作均按用户要求尺度进行。</div>
+        </div>
+        <p>重构工作量较大，无法承诺具体时间，但本应用不会突然下架，请放心使用。</p>
+        <p>感谢仍愿意等待的用户。</p>
+        <div class="ntc-sec">支持作者</div>
+        <div class="ntc-qr">
+          <img id="ntcQr" alt="赞赏码">
+          <div class="ntc-qrtx">微信扫码</div>
+        </div>
+      </div>
+      <div class="ntc-ft"><button id="ntcOk">我知道了</button></div>
+    </div>
+  </div>
+
   <div class="dialog-mask" id="updMask">
     <div class="dialog" style="text-align:left">
       <button id="updX" style="position:absolute;right:12px;top:12px;width:28px;height:28px;border-radius:50%;background:var(--card2);color:var(--fg2);font-size:14px;line-height:28px;text-align:center">✕</button>
@@ -786,11 +884,6 @@ body[data-theme="dark"] .boot-bar{background:#2a2c31}
         <div class="thx-qr-tip">微信扫码支持</div>
       </div>
 
-      <div class="thx-sec">感谢这些朋友 ❤️</div>
-      <div class="thx-list" id="thxList"></div>
-
-      <div class="thx-updated" id="thxUpdated"></div>
-      <div class="thx-note">（1-3 天更新）</div>
       <div style="height:40px"></div>
     </div>
   </div>
@@ -1008,7 +1101,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-06 20:24';
+var APP_VERSION='2026-12-07 01:48';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -8326,8 +8419,8 @@ function closeUsageNote(){
   var b = $('#uqOk');
   if(b) b.addEventListener('click', closeUsageNote);
 
-  // 声明弹窗已移除，直接弹
-  setTimeout(function(){ try{ showUsageNote(); }catch(e){} }, 900);
+  // 「新功能上线」弹窗已停用：与情况说明弹窗同屏会叠在一起
+  // setTimeout(function(){ try{ showUsageNote(); }catch(e){} }, 900);
 })();
 
 /* ================= 支持作者 ================= */
@@ -8341,8 +8434,10 @@ var THX_FALLBACK = {
 var THX_URL = 'https://qiuli0306.github.io/deepseek/thanks.json';
 
 function renderThanks(data){
-  var d = data || THX_FALLBACK;
+  // 支持作者名单已暂时移除，找不到容器就直接退出，避免报错
   var box = $('#thxList');
+  if(!box) return;
+  var d = data || THX_FALLBACK;
   var arr = (d.list || []).filter(function(x){ return x && x.name; });
   if(!arr.length){
     box.innerHTML = '<div class="thx-empty"><span class="big">🏆</span>还没有人上榜<br>第一个名字，可以是你</div>';
@@ -8358,20 +8453,7 @@ function renderThanks(data){
 }
 
 function loadThanks(){
-  renderThanks(THX_FALLBACK);
-  try{
-    var cached = localStorage.getItem('dsclone_thx_cache');
-    if(cached){ try{ renderThanks(JSON.parse(cached)); }catch(e){} }
-  }catch(e){}
-
-  fetch(THX_URL + '?t=' + Date.now())
-    .then(function(r){ return r.ok ? r.json() : null; })
-    .then(function(j){
-      if(!j) return;
-      renderThanks(j);
-      try{ localStorage.setItem('dsclone_thx_cache', JSON.stringify(j)); }catch(e){}
-    })
-    .catch(function(){ /* 拉不到就用缓存，不打扰用户 */ });
+  // 名单功能已停用：不再拉远端 thanks.json，也不再渲染榜单
 }
 
 function openThanks(){
@@ -10542,7 +10624,11 @@ function firstRun(){
   $('#dlgMask').classList.add('on');
   S.welcomed=true; saveS();
 }
-$('#dlgOk').addEventListener('click',function(){ $('#dlgMask').classList.remove('on'); });
+$('#dlgOk').addEventListener('click',function(){
+  $('#dlgMask').classList.remove('on');
+  // 欢迎弹窗关掉后，紧接着弹情况说明（首次才需要）
+  try{ if(typeof window.__ntcAfterWelcome === 'function'){ var f=window.__ntcAfterWelcome; window.__ntcAfterWelcome=null; setTimeout(f, 350); } }catch(e){}
+});
 $('#dlgMask').addEventListener('click',function(e){ if(e.target.id==='dlgMask') this.classList.remove('on'); });
 
 /* ================= LaTeX（KaTeX 按需加载） ================= */
@@ -11291,7 +11377,110 @@ try{
   window.addEventListener('orientationchange', function(){ __maxVH = 0; setTimeout(lockViewportHeight, 300); });
 }catch(e){}
 
-setTimeout(function(){ checkUpdate(false); }, 2500);
+// 检查更新：若「情况说明」弹窗正在显示，等用户点掉后再检查，避免两窗叠在一起
+setTimeout(function(){
+  if(window.__ntcShowing){
+    window.__ntcAfterClose = function(){ try{ checkUpdate(false); }catch(e){} };
+  } else {
+    checkUpdate(false);
+  }
+}, 2500);
+
+/* ===== 情况说明弹窗 =====
+   首次打开强制阅读 15 秒；之后每 5 次打开弹一次，可直接关闭。
+   与检查更新弹窗互斥：更新弹窗开着时先让路，避免叠在一起。 */
+(function(){
+  var KEY_FIRST = 'ds_notice_2026_first';
+  var KEY_CNT   = 'ds_notice_2026_cnt';
+
+  function openNotice(forced){
+    var mask = document.getElementById('ntcMask');
+    var card = document.getElementById('ntcCard');
+    var ok   = document.getElementById('ntcOk');
+    if(!mask || !card || !ok) return;
+    mask.classList.add('on'); mask.classList.remove('hide');
+    card.classList.remove('hide');
+    window.__ntcShowing = true;
+    try{ document.getElementById('ntcBody').scrollTop = 0; }catch(e){}
+    // 复用「支持作者」里已有的赞赏码，不再重复嵌一份
+    try{
+      var q = document.getElementById('ntcQr');
+      if(q && !q.getAttribute('src') && typeof THX_QR === 'string') q.src = THX_QR;
+    }catch(e){}
+
+    if(forced){
+      var left = 15;
+      ok.disabled = true;
+      ok.textContent = '请阅读（' + left + ' 秒）';
+      var tm = setInterval(function(){
+        left--;
+        if(left <= 0){
+          clearInterval(tm);
+          ok.disabled = false;
+          ok.textContent = '我知道了';
+        } else {
+          ok.textContent = '请阅读（' + left + ' 秒）';
+        }
+      }, 1000);
+    } else {
+      ok.disabled = false;
+      ok.textContent = '我知道了';
+    }
+
+    ok.onclick = function(){
+      if(ok.disabled) return;
+      card.classList.add('hide');
+      mask.classList.add('hide');
+      window.__ntcShowing = false;
+      setTimeout(function(){ mask.classList.remove('on'); }, 300);
+      // 弹窗关掉后，把之前推迟的检查更新补上
+      if(typeof window.__ntcAfterClose === 'function'){
+        var fn = window.__ntcAfterClose;
+        window.__ntcAfterClose = null;
+        setTimeout(function(){ try{ fn(); }catch(e){} }, 500);
+      }
+    };
+
+    var cp = document.getElementById('ntcCp');
+    if(cp) cp.onclick = function(){
+      var b = this;
+      var u = '';
+      try{ u = document.getElementById('ntcUrl').textContent.trim(); }catch(e){}
+      try{ copyText(u); }catch(e){}
+      b.textContent = '已复制';
+      b.classList.add('ok');
+      setTimeout(function(){ b.textContent = '一键复制网址'; b.classList.remove('ok'); }, 1800);
+    };
+  }
+
+  function tick(tries){
+    // 顺序：欢迎使用（400ms）→ 情况说明 → 检查更新
+    // 欢迎弹窗还开着就等它关掉，由它的「好」按钮回调触发
+    var wm = document.getElementById('dlgMask');
+    if(wm && wm.classList.contains('on')){
+      window.__ntcAfterWelcome = function(){ try{ tick(0); }catch(e){} };
+      return;
+    }
+    // 检查更新弹窗开着也让路
+    var up = document.getElementById('updMask');
+    if(up && up.classList.contains('on')){
+      if(tries < 8) setTimeout(function(){ tick(tries + 1); }, 3000);
+      return;
+    }
+    var first = false, cnt = 0;
+    try{
+      first = localStorage.getItem(KEY_FIRST) !== '1';
+      cnt = parseInt(localStorage.getItem(KEY_CNT) || '0', 10) + 1;
+      localStorage.setItem(KEY_CNT, String(cnt));
+      if(first) localStorage.setItem(KEY_FIRST, '1');
+    }catch(e){}
+    if(first){ openNotice(true); return; }
+    if(cnt % 5 === 0){ openNotice(false); }
+  }
+
+  // 欢迎弹窗在 400ms；这里稍晚一点，若欢迎没弹就直接出说明
+  setTimeout(function(){ try{ tick(0); }catch(e){} }, 900);
+})();
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
 setTimeout(function(){ try{ warnStorageIfTight(); }catch(e){} }, 1600);
@@ -11719,7 +11908,8 @@ $('#btnMute').classList.toggle('on',!!S.autoplay);
 setBusy(false);
 updateMuteIcon();
 updateSendIcon();
-setTimeout(firstRun,400);
+// 首次顺序：先「欢迎使用」（短），关掉后再出「情况说明」（长，需阅读 15 秒）
+setTimeout(firstRun, 400);
 })();
 </script>
 <script>
