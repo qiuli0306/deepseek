@@ -10982,8 +10982,9 @@ function firstRun(){
   S.welcomed=true; saveS();
 }
 $('#dlgOk').addEventListener('click',function(){
-  // 欢迎弹窗关掉后，情况说明由弹窗调度器（noticeStep）接续弹，这里只负责关闭
   $('#dlgMask').classList.remove('on');
+  // 欢迎弹窗关掉后，紧接着弹情况说明（首次才需要）
+  try{ if(typeof window.__ntcAfterWelcome === 'function'){ var f=window.__ntcAfterWelcome; window.__ntcAfterWelcome=null; setTimeout(f, 350); } }catch(e){}
 });
 $('#dlgMask').addEventListener('click',function(e){ if(e.target.id==='dlgMask') this.classList.remove('on'); });
 
@@ -11733,7 +11734,16 @@ try{
   window.addEventListener('orientationchange', function(){ __maxVH = 0; setTimeout(lockViewportHeight, 300); });
 }catch(e){}
 
-// 检查更新已并入下方的弹窗调度器（欢迎 → 说明 → 检查更新），此处不再单独触发
+// 检查更新：若「情况说明」弹窗正在显示，等用户点掉后再检查，避免两窗叠在一起
+setTimeout(function(){
+  var wm2 = document.getElementById('dlgMask');
+  var busy = window.__ntcShowing || (wm2 && wm2.classList.contains('on'));
+  if(busy){
+    window.__ntcAfterClose = function(){ try{ checkUpdate(false); }catch(e){} };
+  } else {
+    checkUpdate(false);
+  }
+}, 2500);
 
 /* ===== 情况说明弹窗 =====
    首次打开强制阅读 15 秒；之后每 5 次打开弹一次，可直接关闭。
@@ -11741,8 +11751,6 @@ try{
 (function(){
   var KEY_FIRST = 'ds_notice_2026_first';
   var KEY_CNT   = 'ds_notice_2026_cnt';
-  var KEY_SHOWN = 'ds_notice_2026_shown';   // 最近一次弹出时的计数，防止刷新重复弹
-  var KEY_TS    = 'ds_notice_ts';           // 上次计数时间，8 秒窗口内不重复计数
 
   function openNotice(forced){
     var mask = document.getElementById('ntcMask');
@@ -11759,41 +11767,37 @@ try{
       if(q && !q.getAttribute('src') && typeof THX_QR === 'string') q.src = THX_QR;
     }catch(e){}
 
-    // 重复打开时先清掉上一次的倒计时，避免两个定时器同时跑导致秒数乱跳
-    if(window.__ntcTimer){ clearInterval(window.__ntcTimer); window.__ntcTimer = null; }
     if(forced){
-      // 用时间戳算剩余秒数：App 切后台被系统节流时，秒数也不会停住或乱跳
-      var deadline = Date.now() + 15000;
+      var left = 15;
       ok.disabled = true;
-      var paintLeft = function(){
-        var left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      ok.textContent = '请阅读（' + left + ' 秒）';
+      var tm = setInterval(function(){
+        left--;
         if(left <= 0){
-          if(window.__ntcTimer){ clearInterval(window.__ntcTimer); window.__ntcTimer = null; }
+          clearInterval(tm);
           ok.disabled = false;
           ok.textContent = '我知道了';
-          return;
+        } else {
+          ok.textContent = '请阅读（' + left + ' 秒）';
         }
-        ok.textContent = '请阅读（' + left + ' 秒）';
-      };
-      paintLeft();
-      window.__ntcTimer = setInterval(paintLeft, 500);
+      }, 1000);
     } else {
       ok.disabled = false;
       ok.textContent = '我知道了';
     }
 
-    window.__ntcToken = (window.__ntcToken || 0) + 1;
-    var myToken = window.__ntcToken;
     ok.onclick = function(){
       if(ok.disabled) return;
-      if(window.__ntcTimer){ clearInterval(window.__ntcTimer); window.__ntcTimer = null; }
       card.classList.add('hide');
       mask.classList.add('hide');
       window.__ntcShowing = false;
-      // 只有同一次打开的延时才能把它关掉；中途重新弹窗时新弹窗不会被误关
-      setTimeout(function(){
-        if(window.__ntcToken === myToken) mask.classList.remove('on');
-      }, 300);
+      setTimeout(function(){ mask.classList.remove('on'); }, 300);
+      // 弹窗关掉后，把之前推迟的检查更新补上
+      if(typeof window.__ntcAfterClose === 'function'){
+        var fn = window.__ntcAfterClose;
+        window.__ntcAfterClose = null;
+        setTimeout(function(){ try{ fn(); }catch(e){} }, 500);
+      }
     };
 
     var cp = document.getElementById('ntcCp');
@@ -11808,85 +11812,33 @@ try{
     };
   }
 
-  // ===== 弹窗调度器（轮询，不用回调链）=====
-  // 顺序：欢迎 → 情况说明 → 检查更新。一次只弹一个，前一个关掉才弹下一个。
-  // 之前用 __ntcAfterWelcome / __ntcAfterClose 回调链串联：
-  //   · 欢迎弹窗点「遮罩空白」关闭时不触发回调 → 说明弹窗丢失
-  //   · 说明弹窗不该弹时 → checkUpdate 的回调死挂 → 更新提示丢失
-  // 这两种情况都会造成「时有时无」，改成轮询后彻底规避。
-
-  // 三个弹窗是否任一在场（挡住下一个）
-  function noticeAnyPopup(){
-    var dlg = document.getElementById('dlgMask');
-    var ntc = document.getElementById('ntcMask');
-    var upd = document.getElementById('updMask');
-    return !!window.__ntcShowing ||
-           (dlg && dlg.classList.contains('on')) ||
-           (ntc && ntc.classList.contains('on')) ||
-           (upd && upd.classList.contains('on'));
-  }
-
-  // 评估这次该不该弹说明、弹哪种：'forced' 首读 / 'normal' 常规 / 'none' 不弹
-  function noticeEval(){
+  function tick(tries){
+    // 顺序：欢迎使用（400ms）→ 情况说明 → 检查更新
+    // 欢迎弹窗还开着就等它关掉，由它的「好」按钮回调触发
+    var wm = document.getElementById('dlgMask');
+    if(wm && wm.classList.contains('on')){
+      window.__ntcAfterWelcome = function(){ try{ tick(0); }catch(e){} };
+      return;
+    }
+    // 检查更新弹窗开着也让路
+    var up = document.getElementById('updMask');
+    if(up && up.classList.contains('on')){
+      if(tries < 8) setTimeout(function(){ tick(tries + 1); }, 3000);
+      return;
+    }
     var first = false, cnt = 0;
     try{
       first = localStorage.getItem(KEY_FIRST) !== '1';
-      var nowTs = Date.now();
-      var lastTs = parseInt(localStorage.getItem(KEY_TS) || '0', 10);
-      cnt = parseInt(localStorage.getItem(KEY_CNT) || '0', 10);
-      // 8 秒窗口：页面快速重载/恢复网络不重复计数
-      if(nowTs - lastTs > 8000){
-        cnt++;
-        localStorage.setItem(KEY_CNT, String(cnt));
-        localStorage.setItem(KEY_TS, String(nowTs));
-      }
-      if(first){
-        localStorage.setItem(KEY_FIRST, '1');
-        return 'forced';
-      }
-      // 只有「计数恰好涨到 5 的倍数、且这个档位还没弹过」才弹，
-      // 否则刷新页面会反复命中 cnt%5===0 造成重复弹
-      var shown = parseInt(localStorage.getItem(KEY_SHOWN) || '0', 10);
-      if(cnt % 5 === 0 && cnt > 0 && cnt !== shown){
-        localStorage.setItem(KEY_SHOWN, String(cnt));
-        return 'normal';
-      }
-      return 'none';
-    }catch(e){ return 'none'; }
+      cnt = parseInt(localStorage.getItem(KEY_CNT) || '0', 10) + 1;
+      localStorage.setItem(KEY_CNT, String(cnt));
+      if(first) localStorage.setItem(KEY_FIRST, '1');
+    }catch(e){}
+    if(first){ openNotice(true); return; }
+    if(cnt % 5 === 0){ openNotice(false); }
   }
 
-  var phase = 0;          // 0 欢迎 → 1 说明 → 2 检查更新 → 3 结束
-  var phaseTimer = null;
-
-  function noticeStep(){
-    if(noticeAnyPopup()) return;   // 有弹窗在场就先等它关掉
-
-    if(phase === 0){
-      // 欢迎：有 S.welcomed 且 firstRun 在启动时(400ms)已经申请过，这里兜底
-      if(typeof S !== 'undefined' && S && !S.welcomed){ try{ firstRun(); }catch(e){} }
-      phase = 1;
-      return;
-    }
-    if(phase === 1){
-      var r = noticeEval();
-      if(window.__ntcDebug) console.log('[noticeStep] phase1 → r='+r);
-      if(r === 'forced'){ openNotice(true); }
-      else if(r === 'normal'){ openNotice(false); }
-      phase = 2;
-      return;
-    }
-    if(phase === 2){
-      try{ checkUpdate(false); }catch(e){}
-      phase = 3;
-      if(phaseTimer){ clearInterval(phaseTimer); phaseTimer = null; }
-      return;
-    }
-  }
-
-  // 延后到欢迎(400ms)申请之后开始调度，每 400ms 推进一格
-  setTimeout(function(){
-    phaseTimer = setInterval(function(){ try{ noticeStep(); }catch(e){} }, 400);
-  }, 1200);
+  // 欢迎弹窗在 400ms；这里稍晚一点，若欢迎没弹就直接出说明
+  setTimeout(function(){ try{ tick(0); }catch(e){} }, 900);
 })();
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
