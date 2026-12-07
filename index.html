@@ -1102,7 +1102,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-07 12:55';
+var APP_VERSION='2026-12-07 13:23';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4211,72 +4211,86 @@ function strToU8(str){
   return new TextEncoder().encode(str);
 }
 // entries: [{name:'chat_sessions/xxx.json', data:'字符串或Uint8Array'}]
+// 严格对齐 DeepSeek 官方导出的写法：
+//   · flags = 0x0008（data descriptor：CRC 和大小写在数据之后）
+//   · 本地文件头的 crc / csize / usize 一律写 0
+//   · 每段数据后追加 PK\x07\x08 + crc + csize + usize
+//   · ver_made = 0x0314（Unix）、时间戳固定 1980-01-01、外部属性 0x81A40000
+// 官方导入时会校验本地头里的这三个值必须是 0（或 0xFFFFFFFF），
+// 写真实值会被判定为坏包 —— 这就是之前"文件格式错误"的原因。
 function zipCreate(entries){
   var parts = [], central = [], offset = 0;
-  var now = new Date();
-  var dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | ((now.getSeconds() / 2) & 0x1F);
-  var dosDate = (((now.getFullYear() - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
-
   for(var i = 0; i < entries.length; i++){
     var nameU8 = strToU8(entries[i].name);
     var dataU8 = (typeof entries[i].data === 'string') ? strToU8(entries[i].data) : entries[i].data;
     var crc = crc32(dataU8);
     var size = dataU8.length;
 
-    // 本地文件头
+    // 本地文件头：crc/size 全部为 0
     var lh = new Uint8Array(30 + nameU8.length);
     var lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);          // version needed
-    lv.setUint16(6, 0x0800, true);      // UTF-8 文件名
-    lv.setUint16(8, 0, true);           // store，不压缩
-    lv.setUint16(10, dosTime, true);
-    lv.setUint16(12, dosDate, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true);
-    lv.setUint32(22, size, true);
+    lv.setUint16(4, 20, true);        // version needed
+    lv.setUint16(6, 0x0008, true);    // flags: data descriptor
+    lv.setUint16(8, 0, true);         // method: store
+    lv.setUint16(10, 0, true);        // mtime 0
+    lv.setUint16(12, 33, true);       // mdate = 1980-01-01
+    lv.setUint32(14, 0, true);        // crc = 0
+    lv.setUint32(18, 0, true);        // csize = 0
+    lv.setUint32(22, 0, true);        // usize = 0
     lv.setUint16(26, nameU8.length, true);
     lv.setUint16(28, 0, true);
     lh.set(nameU8, 30);
-    parts.push(lh, dataU8);
 
-    // 中央目录项
+    // data descriptor
+    var dd = new Uint8Array(16);
+    var dv = new DataView(dd.buffer);
+    dv.setUint32(0, 0x08074b50, true);   // PK
+    dv.setUint32(4, crc, true);
+    dv.setUint32(8, size, true);
+    dv.setUint32(12, size, true);
+
+    parts.push(lh, dataU8, dd);
+
+    // 中央目录项（这里写真实值）
     var ch = new Uint8Array(46 + nameU8.length);
     var cv = new DataView(ch.buffer);
     cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, dosTime, true);
-    cv.setUint16(14, dosDate, true);
+    cv.setUint16(4, 0x0314, true);    // version made by: Unix + 20
+    cv.setUint16(6, 20, true);        // version needed
+    cv.setUint16(8, 0x0008, true);    // flags
+    cv.setUint16(10, 0, true);        // method
+    cv.setUint16(12, 0, true);        // mtime
+    cv.setUint16(14, 33, true);       // mdate
     cv.setUint32(16, crc, true);
     cv.setUint32(20, size, true);
     cv.setUint32(24, size, true);
     cv.setUint16(28, nameU8.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
+    cv.setUint16(30, 0, true);        // extra len
+    cv.setUint16(32, 0, true);        // comment len
+    cv.setUint16(34, 0, true);        // disk
+    cv.setUint16(36, 0, true);        // internal attrs
+    cv.setUint32(38, 0x81A40000, true); // external attrs（普通文件 0644）
     cv.setUint32(42, offset, true);
     ch.set(nameU8, 46);
     central.push(ch);
 
-    offset += lh.length + size;
+    offset += lh.length + size + dd.length;
   }
 
   var cdSize = 0;
   for(var c2 = 0; c2 < central.length; c2++) cdSize += central[c2].length;
 
-  // 中央目录结束
   var eocd = new Uint8Array(22);
   var ev = new DataView(eocd.buffer);
   ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
   ev.setUint16(8, entries.length, true);
   ev.setUint16(10, entries.length, true);
   ev.setUint32(12, cdSize, true);
   ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
 
   return new Blob(parts.concat(central, [eocd]), { type: 'application/zip' });
 }
@@ -4427,41 +4441,108 @@ function extractImgRefs(m){
   return refs.filter(function(r){ if(seen[r]) return false; seen[r] = true; return true; });
 }
 
-// ===== 把本 App 的一条对话转成 DeepSeek 官方 zip 里的 session json =====
-// 官方结构：{ id, title, messages:[ {role:'USER'|'ASSISTANT', fragments:[{type,content}]} ] }
+// ===== 把本 App 的一条对话转成 DeepSeek 官方会话格式 =====
+// 实测官方结构（export_format_version:3）：
+//   消息 id 为整数递增，parent_id 串成链，current_message_id 指向末条，
+//   status 必须 FINISHED，fragment 用 REQUEST / RESPONSE / THINK
 function convToDSSession(c){
   var msgs = [];
-  (c.msgs || []).forEach(function(m){
-    if(!m || !m.content) return;
+  var list = c.msgs || [];
+  var idx = 0;
+  var lastId = 0;
+  for(var i = 0; i < list.length; i++){
+    var m = list[i];
+    if(!m || !m.content) continue;
+    idx++;
+    var fid = idx;
+    var frs = [];
     if(m.role === 'user'){
+      frs.push({ type: 'REQUEST', content: String(m.content) });
       msgs.push({
+        id: fid,
+        parent_id: (lastId === 0 ? null : lastId),
         role: 'USER',
-        fragments: [{ type: 'REQUEST', content: String(m.content) }],
-        message_id: 'u_' + Math.random().toString(36).slice(2, 12),
-        inserted_at: new Date(m.ts || Date.now()).toISOString()
+        status: 'FINISHED',
+        thinking_enabled: false,
+        search_enabled: false,
+        accumulated_token_usage: 0,
+        inserted_at: new Date(m.ts || Date.now()).toISOString(),
+        fragments: frs
       });
     } else {
-      var frs = [];
       if(m.reasoning){
-        frs.push({ type: 'THINK', content: String(m.reasoning), elapsed_secs: m.thinkSec || 0 });
+        frs.push({ type: 'THINK', content: String(m.reasoning), elapsed_secs: (m.thinkSec || 0) });
       }
       frs.push({ type: 'RESPONSE', content: String(m.content) });
       msgs.push({
+        id: fid,
+        parent_id: (lastId === 0 ? null : lastId),
         role: 'ASSISTANT',
-        fragments: frs,
-        message_id: 'a_' + Math.random().toString(36).slice(2, 12),
-        inserted_at: new Date(m.ts || Date.now()).toISOString()
+        status: 'FINISHED',
+        thinking_enabled: !!m.reasoning,
+        search_enabled: false,
+        accumulated_token_usage: 0,
+        inserted_at: new Date(m.ts || Date.now()).toISOString(),
+        fragments: frs
       });
     }
-  });
-  var sid = String(c.id || ('s_' + Date.now())).replace(/[^\w\-]/g, '');
+    lastId = fid;
+  }
+  // 会话 id 官方是 UUID 格式；不是的话补一个
+  var sid = String(c.id || '');
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid)){
+    sid = uuidLike(sid);
+  }
   return {
     id: sid,
     title: c.title || '对话',
-    created_at: new Date(c.ts || Date.now()).toISOString(),
+    pinned: !!c.pinned,
+    current_message_id: lastId || null,
+    inserted_at: new Date(c.ts || Date.now()).toISOString(),
     updated_at: new Date(c.ts || Date.now()).toISOString(),
     messages: msgs
   };
+}
+
+// 生成稳定的类 UUID（同一 id 每次导出一致，方便重复导出时覆盖而不是堆叠）
+function uuidLike(seed){
+  var h1 = 0x811c9dc5, h2 = 0x1000193, h3 = 0x9e3779b9, h4 = 0x85ebca6b;
+  var str = String(seed || 'x');
+  for(var i = 0; i < str.length; i++){
+    var ch = str.charCodeAt(i);
+    h1 = ((h1 ^ ch) * 16777619) >>> 0;
+    h2 = ((h2 + ch * 31) * 2654435761) >>> 0;
+    h3 = ((h3 ^ (ch << (i % 8))) * 2246822519) >>> 0;
+    h4 = ((h4 + ch * 97) * 3266489917) >>> 0;
+  }
+  function hx(n, w){ var t = (n >>> 0).toString(16); while(t.length < w) t = '0' + t; return t.slice(-w); }
+  return hx(h1,8) + '-' + hx(h2,4) + '-4' + hx(h3,3) + '-a' + hx(h4,3) + '-' + hx(h1 ^ h3,8) + hx(h2 ^ h4,4);
+}
+
+// 官方 zip 必需的会话索引：导入时靠它核对每个 session 是否齐全
+// 缺了它，官方会直接判「文件内容不完整」
+function dsSessionIndex(sessions){
+  return JSON.stringify(sessions.map(function(x){
+    return {
+      id: x.id,
+      title: x.title || '',
+      pinned: false,
+      message_count: x.message_count || 0,
+      inserted_at: x.inserted_at,
+      updated_at: x.updated_at
+    };
+  }), null, 2);
+}
+
+// 官方 zip 必需的头部文件
+function dsManifest(){ return JSON.stringify({ export_format_version: 3 }); }
+function dsUserInfo(){
+  return JSON.stringify({
+    user_id: uuidLike('local-user'),
+    email: null,
+    mobile: null,
+    oauth_profiles: []
+  });
 }
 
 // 导出单条对话为官方 zip（可直接在 DeepSeek 官方 demo 里导入）
@@ -4478,7 +4559,21 @@ async function exportConvAsDSZip(c){
   var sess = convToDSSession(full);
   if(!sess.messages.length){ toast('这条对话还没有内容'); return; }
   var json = JSON.stringify(sess, null, 2);
-  var zip = zipCreate([{ name: 'chat_sessions/' + sess.id + '.json', data: json }]);
+  // 顺序必须与官方一致：manifest → user → 各 session → index
+  // index 放在 session 之后，官方解析器才不会把它当成附件条目去核对
+  var zip = zipCreate([
+    { name: 'manifest.json', data: dsManifest() },
+    { name: 'user.json', data: dsUserInfo() },
+    { name: 'chat_sessions/' + sess.id + '.json', data: json },
+    { name: 'chat_session_index.json', data: dsSessionIndex([{
+        id: sess.id,
+        title: sess.title,
+        pinned: false,
+        message_count: sess.messages.length,
+        inserted_at: sess.inserted_at,
+        updated_at: sess.updated_at
+      }]) }
+  ]);
   var fname = 'deepseek_data-' + new Date().toISOString().slice(0, 10) + '.zip';
 
   // App 内：交给原生写到「下载」目录
@@ -4507,7 +4602,7 @@ async function exportConvAsDSZip(c){
 async function exportAllAsDSZip(){
   if(!convs || !convs.length){ toast('还没有对话'); return; }
   toast('正在打包 ' + convs.length + ' 个对话…');
-  var entries = [], used = {};
+  var entries = [], used = {}, indexList = [];
   for(var i = 0; i < convs.length; i++){
     var c = convs[i];
     if(!c || !c.id) continue;
@@ -4526,10 +4621,24 @@ async function exportAllAsDSZip(){
     if(used[nm]) nm = nm + '_' + (i + 1);
     used[nm] = 1;
     entries.push({ name: 'chat_sessions/' + nm + '.json', data: JSON.stringify(sess, null, 2) });
+    indexList.push({
+      id: nm,
+      title: sess.title,
+      pinned: false,
+      message_count: sess.messages.length,
+      inserted_at: sess.inserted_at,
+      updated_at: sess.updated_at
+    });
     if(i % 5 === 4) await new Promise(function(r){ setTimeout(r, 0); });
   }
   if(!entries.length){ toast('没有可导出的内容'); return; }
-  var zip = zipCreate(entries);
+  // 顺序同官方：manifest → user → 各 session → index（index 必须在最后）
+  var zip = zipCreate([
+    { name: 'manifest.json', data: dsManifest() },
+    { name: 'user.json', data: dsUserInfo() }
+  ].concat(entries).concat([
+    { name: 'chat_session_index.json', data: dsSessionIndex(indexList) }
+  ]));
   var fname = 'deepseek_data-' + new Date().toISOString().slice(0, 10) + '.zip';
 
   var B = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.DsBridge;
