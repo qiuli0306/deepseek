@@ -1102,7 +1102,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-07 13:23';
+var APP_VERSION='2026-12-07 14:53';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -4446,18 +4446,44 @@ function extractImgRefs(m){
 //   消息 id 为整数递增，parent_id 串成链，current_message_id 指向末条，
 //   status 必须 FINISHED，fragment 用 REQUEST / RESPONSE / THINK
 function convToDSSession(c){
-  var msgs = [];
   var list = c.msgs || [];
-  var idx = 0;
-  var lastId = 0;
+  // ===== 第一步：整理成官方能接受的消息序列 =====
+  // 官方要求：首条必须是 USER、父子角色必须严格交替、parent_id 串成链。
+  // 真实对话里常见「只有图片没文字」「用户连发两条」，直接转会被判为分支损坏。
+  var norm = [];
   for(var i = 0; i < list.length; i++){
     var m = list[i];
-    if(!m || !m.content) continue;
-    idx++;
-    var fid = idx;
+    if(!m) continue;
+    var role = (m.role === 'user') ? 'USER' : 'ASSISTANT';
+    var txt = (typeof m.content === 'string') ? m.content : '';
+    var think = (typeof m.reasoning === 'string') ? m.reasoning : '';
+    // 没有文字的图片消息：给个占位，否则整条会被丢掉，导致首条变成 ASSISTANT
+    if(!txt && ((m.images && m.images.length) || /^data:image\//.test(txt))) txt = '［图片］';
+    if(!txt && !think) continue;
+    var prev = norm.length ? norm[norm.length - 1] : null;
+    if(prev && prev.role === role){
+      // 角色连续重复 → 合并成一条，保证严格交替
+      prev.txt = (prev.txt ? prev.txt + '\n\n' : '') + txt;
+      prev.think = (prev.think ? prev.think + '\n\n' : '') + think;
+      continue;
+    }
+    norm.push({ role: role, txt: txt, think: think, ts: m.ts, thinkSec: m.thinkSec });
+  }
+  // 开头若是助手（原对话只回了一句、或用户消息没入库），
+  // 补一条占位提问，把助手内容保住 —— 官方要求首条必须是 USER
+  if(norm.length && norm[0].role !== 'USER'){
+    norm.unshift({ role: 'USER', txt: '（此段缺少提问）', think: '', ts: norm[0].ts, thinkSec: 0 });
+  }
+  // 结尾若是用户（助手没回），补一条空答复，否则 current_message_id 指向用户消息也没有影响
+
+  var msgs = [];
+  var lastId = 0;
+  for(var k = 0; k < norm.length; k++){
+    var it = norm[k];
+    var fid = k + 1;
     var frs = [];
-    if(m.role === 'user'){
-      frs.push({ type: 'REQUEST', content: String(m.content) });
+    if(it.role === 'USER'){
+      frs.push({ type: 'REQUEST', content: it.txt || '' });
       msgs.push({
         id: fid,
         parent_id: (lastId === 0 ? null : lastId),
@@ -4466,29 +4492,28 @@ function convToDSSession(c){
         thinking_enabled: false,
         search_enabled: false,
         accumulated_token_usage: 0,
-        inserted_at: new Date(m.ts || Date.now()).toISOString(),
+        inserted_at: new Date(it.ts || Date.now()).toISOString(),
         fragments: frs
       });
     } else {
-      if(m.reasoning){
-        frs.push({ type: 'THINK', content: String(m.reasoning), elapsed_secs: (m.thinkSec || 0) });
+      if(it.think){
+        frs.push({ type: 'THINK', content: it.think, elapsed_secs: (it.thinkSec || 0) });
       }
-      frs.push({ type: 'RESPONSE', content: String(m.content) });
+      frs.push({ type: 'RESPONSE', content: it.txt || '' });
       msgs.push({
         id: fid,
         parent_id: (lastId === 0 ? null : lastId),
         role: 'ASSISTANT',
         status: 'FINISHED',
-        thinking_enabled: !!m.reasoning,
+        thinking_enabled: !!it.think,
         search_enabled: false,
         accumulated_token_usage: 0,
-        inserted_at: new Date(m.ts || Date.now()).toISOString(),
+        inserted_at: new Date(it.ts || Date.now()).toISOString(),
         fragments: frs
       });
     }
     lastId = fid;
   }
-  // 会话 id 官方是 UUID 格式；不是的话补一个
   var sid = String(c.id || '');
   if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(sid)){
     sid = uuidLike(sid);
@@ -4496,8 +4521,8 @@ function convToDSSession(c){
   return {
     id: sid,
     title: c.title || '对话',
-    pinned: !!c.pinned,
-    current_message_id: lastId || null,
+    pinned: false,
+    current_message_id: lastId || 1,
     inserted_at: new Date(c.ts || Date.now()).toISOString(),
     updated_at: new Date(c.ts || Date.now()).toISOString(),
     messages: msgs
