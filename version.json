@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-09 15:43",
+  "ver": "2026-12-09 18:32",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-09 18:32",
+      "notes": [
+        "优化导入体验：每次导入都生成独立副本并完整保存，同一条对话可保存多份、互不影响"
+      ]
+    },
     {
       "ver": "2026-12-09 15:43",
       "notes": [

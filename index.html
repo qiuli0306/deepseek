@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 15:43';
+var APP_VERSION='2026-12-09 18:32';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -5741,57 +5741,45 @@ async function importDeepSeekZip(file, onProgress){
 
   }
 
-  // 合并进现有数据：
-  //   id 不存在      → 新增
-  //   id 存在但内容更多 → 更新（继续聊过的新内容才不丢）
-  //   id 存在且一样多  → 跳过
-  var existMap = {};
-  convs.forEach(function(c){ existMap[c.id] = c; });
-
-  var fresh = [], updatedIds = {}, skippedDup = 0;
-  var diag = [];   // 诊断明细
-  created.forEach(function(c){
-    var old = existMap[c.id];
-    if(!old){
-      fresh.push(c);
-      diag.push({ title:c.title, id:c.id, action:'新增', newLen:(c.msgs||[]).length, oldLen:0 });
-      return;
-    }
-    var newLen = (c.msgs || []).length;
-    var oldLen = (old.msgs || []).length;
-    if(newLen > oldLen){
-      old.msgs = c.msgs;
-      if(c.title) old.title = c.title;
-      if(c.ts) old.ts = c.ts;
-      updatedIds[c.id] = true;
-      diag.push({ title:c.title, id:c.id, action:'更新', newLen:newLen, oldLen:oldLen });
-    } else {
-      skippedDup++;
-      diag.push({ title:c.title, id:c.id, action:'跳过', newLen:newLen, oldLen:oldLen });
-    }
+  // ===== 每次导入都是全新独立副本：不合并、不跳过、不覆盖 =====
+  // 用户可以用同一条喜欢的对话多导几份、分头走向，所以每次都发一个全新唯一 id。
+  created.forEach(function(c, idx){
+    c.id = 'ds_' + (c.id || '') + '_' + Date.now().toString(36) + '_' + idx + '_' + Math.random().toString(36).slice(2,6);
   });
-  window.__lastImportDiag = diag;
+  window.__lastImportDiag = created.map(function(c){ return { title:c.title, id:c.id, action:'新增', newLen:(c.msgs||[]).length, oldLen:0 }; });
 
-  var updatedCount = Object.keys(updatedIds).length;
+  // 新导入的放最前面
+  if(created.length){ convs = created.concat(convs); }
 
-  // 新导入的放最前面；更新过的也提到前面，方便用户看到
-  if(fresh.length || updatedCount){
-    var promoted = fresh.concat(
-      convs.filter(function(c){ return updatedIds[c.id]; })
-    );
-    var rest = convs.filter(function(c){ return !updatedIds[c.id]; });
-    convs = promoted.concat(rest);
-  }
-
-  for(var w = 0; w < fresh.length; w++){
-    if(onProgress) onProgress({stage:'save', cur:w + 1, total:fresh.length, imgCur:0, imgTotal:0, imported:imported});
-    await saveConvRecord(fresh[w]).catch(function(){});
+  for(var w = 0; w < created.length; w++){
+    var _c = created[w];
+    if(onProgress) onProgress({stage:'save', cur:w + 1, total:created.length, imgCur:0, imgTotal:0, imported:imported});
+    // ① 本地文件先存一份（数据库万一写不进，还能从这里读回来）
+    await saveConvRecord(_c).catch(function(){});
+    // ② 也同步写进数据库，和单条导入保持一致，避免"库里没有这条"导致重启后异常
+    if(DB_ON && _c.id){
+      try{
+        await dbPutConv(_c);
+        _c._fromDb = true;
+        _c.__dbSaved = 0;
+        var _BZ = 500;
+        for(var _bz = 0; _bz < _c.msgs.length; _bz += _BZ){
+          var _pz = _c.msgs.slice(_bz, _bz + _BZ).map(msgToRow);
+          var _rz = await DBAPI.appendMsgs({ convId:String(_c.id), msgsJson:JSON.stringify(_pz) });
+          if(!_rz || !_rz.ok) break;
+          await new Promise(function(rr){ setTimeout(rr, 0); });
+        }
+        var _chkz = await DBAPI.getMsgs({ convId:String(_c.id), limit:1, offset:0 }).catch(function(){ return null; });
+        _c.__dbSaved = (_chkz && typeof _chkz.total === 'number') ? _chkz.total : 0;
+        _c._dbn = _c.__dbSaved;
+      }catch(e){}
+    }
     if(w % 5 === 4) await yieldToUI();
   }
   await idbSet('convs', convs).catch(function(){});
   try{ localStorage.setItem('dsclone_seen_backup_import', String(Date.now())); }catch(e){}
 
-  return { imported: imported, skipped: skipped, total: total, added: fresh.length, dup: skippedDup, updated: updatedCount, diag: diag };
+  return { imported: imported, skipped: skipped, total: total, added: created.length, dup: 0, updated: 0, diag: window.__lastImportDiag };
 }
 
 // ===== 存储诊断：扫描 IndexedDB 里所有残留对话 =====
@@ -10701,17 +10689,14 @@ async function importFromJsonFile(file){
 
   if(!list.length){ toast('文件里没有可导入的对话'); return; }
 
-  var existIds = {};
-  convs.forEach(function(x){ existIds[x.id] = true; });
-  var added = 0, skipped = 0;
+  var added = 0;
 
   for(var i = 0; i < list.length; i++){
     var c = list[i];
-    // 没有 id 的补一个
-    if(!c.id) c.id = 'imp_' + Date.now() + '_' + i;
+    // 每次导入都生成全新唯一 id，重复导入同一份也不覆盖、各留各的副本
+    c.id = 'imp_' + Date.now().toString(36) + '_' + i + '_' + Math.random().toString(36).slice(2,6);
     if(!c.title){ c.title = shortTitle((c.msgs[0] && c.msgs[0].content) || '导入的对话'); }
     if(!c.ts) c.ts = Date.now();
-    if(existIds[c.id]){ skipped++; continue; }
     if(!Array.isArray(c.msgs) || !c.msgs.length) continue;
     // ① 本地文件先存一份（数据库万一写不进去，还能从这里读回来）
     await saveConvRecord(c).catch(function(){});
@@ -10736,7 +10721,6 @@ async function importFromJsonFile(file){
       }catch(e){}
     }
     convs.unshift(c);
-    existIds[c.id] = true;
     added++;
   }
 
@@ -10744,9 +10728,7 @@ async function importFromJsonFile(file){
   renderConvs(); renderChat(); updateHeadTitle();
 
   if(added > 0){
-    toast('已导入 ' + added + ' 个对话' + (skipped ? '（跳过 ' + skipped + ' 个已存在）' : ''));
-  } else if(skipped > 0){
-    toast('这些对话之前已经导入过了');
+    toast('已导入 ' + added + ' 个对话');
   } else {
     toast('没有导入任何对话');
   }
