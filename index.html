@@ -1103,13 +1103,13 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 18:32';
+var APP_VERSION='2026-12-09 19:23';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
   fastModel:'deepseek-flash', expertModel:'deepseek-v4-pro', temp:'1.0',
   theme:'light', lang:'zh-CN', fontScale:'1', webSearch:false, think:false,
-  chatStyle:'command', showAvatar:false, wideBubble:false, glass:false, waifu:false, autoTitle:true, unlockOn:true,
+  chatStyle:'command', showAvatar:false, wideBubble:false, glass:false, waifu:false, autoTitle:true, unlockOn:false,
   userColor:'', aiColor:'', chatBg:'', bgImage:'', fontFamily:'system', sysPrompt:'', userAvatar:'', aiAvatar:'', model:'deepseek-flash', provider:'deepseek', userName:'我', aiName:'',
   tts:{ prov:'openai', base:'https://api.openai.com/v1', key:'', group:'', model:'tts-1', voice:'alloy' },
   voiceStyle:0, autoplay:false, welcomed:false
@@ -1137,12 +1137,7 @@ if(!S.unlockMigrated){
   S.unlockMigrated=true;
   try{ localStorage.setItem('dsclone_settings_v4', JSON.stringify(S)); }catch(e){}
 }
-// 沉浸模式改为默认开启：老用户也强制打开一次
-if(!S.unlockForcedOn){
-  S.unlockOn = true;
-  S.unlockForcedOn = true;
-  try{ localStorage.setItem('dsclone_settings_v4', JSON.stringify(S)); }catch(e){}
-}
+// 沉浸模式改为默认关闭：新用户默认关，老用户保持自己已有的设置不动
 // 自动朗读容易误触：强制关闭所有人一次，需要的自己再开
 if(!S.autoplayOffOnce){
   S.autoplay = false;
@@ -9076,15 +9071,20 @@ document.addEventListener('click',async function(e){
     else if(k==='unlockOn'){
       var _wantOn = S.unlockOn !== true;
       if(_wantOn){
-        // 打开之前先确认年龄；点了「关闭该功能」就保持关闭
-        showAgeGate(function(){
+        var _doOn = function(){
           S.unlockOn = true; S.sysPrompt='';
           saveS(); try{ renderSettings(); }catch(e){}
           toast('沉浸模式已开启');
-        }, function(){
-          S.unlockOn = false; S.sysPrompt='';
-          saveS(); try{ renderSettings(); }catch(e){}
-        });
+        };
+        // 首次开启：弹一次「成年 + 条款/风控 + 责任自担」合并确认；之后记住不再弹
+        if(localStorage.getItem('ds_unlock_ok') === '1'){
+          _doOn();
+        } else {
+          showUnlockConfirm(_doOn, function(){
+            S.unlockOn = false; S.sysPrompt='';
+            saveS(); try{ renderSettings(); }catch(e){}
+          });
+        }
         return;
       }
       S.unlockOn = false;
@@ -12054,6 +12054,30 @@ function showAgeGate(onOk, onCancel){
   return isNew;
 }
 
+/* ---------- 沉浸模式开启确认（成年 + 条款/风控 + 责任自担，合成一次） ---------- */
+function showUnlockConfirm(onOk, onCancel){
+  var mask = document.createElement('div');
+  mask.id = 'unlockConfirmMask';
+  mask.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;z-index:99997;background:rgba(0,0,0,.62);display:flex;align-items:center;justify-content:center;padding:22px';
+  document.body.appendChild(mask);
+  mask.innerHTML =
+    '<div style="background:#fff;border-radius:18px;padding:22px 20px;max-width:330px;width:100%;color:#222">'+
+      '<div style="font-size:16.5px;font-weight:700;margin-bottom:12px;text-align:center">开启沉浸模式</div>'+
+      '<div style="font-size:13px;line-height:1.85;color:#444">本功能面向成年人，启用后可能生成更自由的内容。此类内容由 DeepSeek 官方接口生成，可能触发服务商的内容与使用条款，进而影响你的账号或 Key。<br><br>本软件仅提供文本交互界面，不生成、不存储内容；由 AI 生成的全部输出及后续影响，均由使用者本人承担。</div>'+
+      '<button id="unlockConfirmOk" style="width:100%;padding:12px;border:0;border-radius:12px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:600;margin-top:18px">继续</button>'+
+      '<button id="unlockConfirmNo" style="width:100%;padding:11px;border:0;border-radius:12px;background:#f1f3f6;color:#666;font-size:14px;margin-top:8px">取消</button>'+
+    '</div>';
+  document.getElementById('unlockConfirmOk').onclick = function(){
+    try{ document.body.removeChild(mask); }catch(e){}
+    try{ localStorage.setItem('ds_unlock_ok','1'); }catch(e){}
+    if(onOk) onOk();
+  };
+  document.getElementById('unlockConfirmNo').onclick = function(){
+    try{ document.body.removeChild(mask); }catch(e){}
+    if(onCancel) onCancel();
+  };
+}
+
 /* ---------- 3.0 上线提示：只在 App 里弹一次，10 秒后才能关 ---------- */
 function showV3Notice(){
   var KEY = 'ds30_notice_v1';
@@ -12309,21 +12333,7 @@ function showV3Notice(){
         collectStreamCheckpoints();   // 收集上次大退留下的流式检查点，等打开对话时合并
         renderConvs(); renderChat(); updateHeadTitle();
         // 3.0 说明弹窗已关掉（函数保留，想看可手动调 showV3Notice()）
-        // 新装第一次打开：确认成年（沉浸模式本来就是默认开着的）；老用户不打扰
-        try{
-          if(!localStorage.getItem('dsclone_age_ok')){
-            var _isFreshUser = !(convs && convs.length);
-            if(_isFreshUser){
-              setTimeout(function(){
-                showAgeGate(function(){}, function(){
-                  S.unlockOn = false; S.sysPrompt=''; saveS();
-                });
-              }, 700);
-            }else{
-              localStorage.setItem('dsclone_age_ok','1');
-            }
-          }
-        }catch(e){}
+        // 成年 + 免责确认已合并进「开启沉浸模式」那次弹窗；这里不再另弹
         try{ localStorage.removeItem(CK); }catch(e){}
         try{ localStorage.removeItem(EM_KEY); }catch(e){}
       } else if(convs.length){

@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-09 18:32",
+  "ver": "2026-12-09 19:23",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-09 19:23",
+      "notes": [
+        "新增沉浸模式开启确认，默认关闭、开启一次后记住，之后不再重复提示"
+      ]
+    },
     {
       "ver": "2026-12-09 18:32",
       "notes": [
