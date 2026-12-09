@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 14:03';
+var APP_VERSION='2026-12-09 15:27';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2317,7 +2317,8 @@ function saveC(conv){
     // 新存储：只把新增的消息追加进数据库（不重写历史），元数据单独更新
     // 同时保留一份 JSON 副本：数据库万一写失败，退出后还能从文件恢复
     if(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1')){
-      try{ scheduleMirrorToJson(c); }catch(e){}
+      // 单写收敛：DB 模式下不再每存一次就整篇镜像一份 JSON（这正是丢尾/重复的根源之一），
+      // 只在下方 dbAppendMsgs 失败时才回落到 JSON 兜底。
       var prev = (c.__dbSaved == null) ? (c.msgs ? c.msgs.length : 0) : c.__dbSaved;
       dbAppendMsgs(c, prev).then(function(ok){
         if(ok){
@@ -2401,7 +2402,7 @@ function flushAllSaves(){
       if(_saveQueue[k]){ clearTimeout(_saveQueue[k]); _saveQueue[k] = null; }
     }
     var c = cur();
-    if(c && c.msgs && c.msgs.length){
+    if(c && c.msgs && c.msgs.length && !(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1'))){
       try{ saveConvRecord(c).catch(function(){}); }catch(e){}
     }
     // 2) 列表立刻写
@@ -7604,6 +7605,17 @@ function needCompact(c){
   return tail > trigger;
 }
 
+// 打开长对话就提前在后台压缩（不阻塞界面），让用户发出第一句话时
+// 锚点已经稳定，避免前几轮「粗截断→再压缩」来回挪锚点、把缓存全废掉。
+function preScheduleCompact(c){
+  try{
+    if(!c || c._compacting) return;
+    if(S.autoCompact === false) return;
+    if(!needCompact(c)) return;
+    setTimeout(function(){ runCompact(c).catch(function(){}); }, 1200);
+  }catch(e){}
+}
+
 // 真正执行压缩：顺着当前对话追加一条指令，命中缓存，成本极低
 async function runCompact(c){
   if(!c || c._compacting) return false;
@@ -9400,6 +9412,7 @@ $('#convs').addEventListener('click',function(e){
         // 大退时没收完的那条回复：正文读出来后补回去
         try{ applyStreamRecover(meta, id); }catch(e){}
       }
+      try{ preScheduleCompact(meta); }catch(e){}
       hideLoadMask();
       try{ renderChat(); renderConvs(); }catch(e){}
       if(!ok && !meta._toastShown){
@@ -9423,6 +9436,7 @@ $('#convs').addEventListener('click',function(e){
         if(rec._rp) meta._rp = true;
         // 大退时没收完的那条回复：正文读出来后补回去
         try{ applyStreamRecover(meta, id); }catch(e){}
+        try{ preScheduleCompact(meta); }catch(e){}
       } else {
         delete meta.msgs;
         meta._loadFails = (meta._loadFails || 0) + 1;
