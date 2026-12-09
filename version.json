@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-09 20:10",
+  "ver": "2026-12-09 20:44",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-09 20:44",
+      "notes": [
+        "修复保存重复与 AI 回复显示为空的存储问题",
+        "数据管理菜单合并精简"
+      ]
+    },
     {
       "ver": "2026-12-09 20:10",
       "notes": [

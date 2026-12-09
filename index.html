@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 20:10';
+var APP_VERSION='2026-12-09 20:44';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1777,28 +1777,46 @@ async function dbPutConv(c){
 }
 
 // 写：追加新消息（只发增量，绝不重写历史）
-async function dbAppendMsgs(c, fromIndex){
-  if(!DB_ON || !c || !c.id) return false;
-  try{
-    var msgs = c.msgs || [];
-    // 游标用 fromIndex（即 __dbSaved：内存里「已经写进库」的条数）。
-    // 这才是正确基准——部分载入的长对话，内存只有尾部，__dbSaved 恰好等于尾部条数，
-    // slice 之后就是新消息。
-    // 之前误用「数据库全量条数 dbCnt」：长对话 dbCnt=全量、内存=尾部，
-    // slice(全量) 越过数组末尾返回空，新消息一条都没写进去，表现为"长对话每次都丢"。
-    var start = (fromIndex == null) ? 0 : fromIndex;
-    // 游标越界（删过消息 / 合并后字段对不上）就从头补，宁可不丢新内容
-    if(start > msgs.length) start = 0;
-    if(start < 0) start = 0;
-    var part = msgs.slice(start).map(msgToRow);
-    if(!part.length) return true;
-    var r = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(part) });
-    if(r && r.ok){
-      c.__dbSaved = msgs.length;
-      return true;
-    }
-    return false;
-  }catch(e){ return false; }
+// 每对话一条串行链：防止并发 appendMsgs 导致 seq 重复、消息×2
+var _dbAppendChain = {};
+function dbAppendMsgs(c, fromIndex){
+  if(!DB_ON || !c || !c.id) return Promise.resolve(false);
+  var prev = _dbAppendChain[c.id] || Promise.resolve(true);
+  var run = prev.catch(function(){}).then(function(){ return _dbAppendInner(c, fromIndex); });
+  _dbAppendChain[c.id] = run;
+  return run;
+}
+function _dbAppendInner(c, fromIndex){
+  return (async function(){
+    if(!DB_ON || !c || !c.id) return false;
+    try{
+      var msgs = c.msgs || [];
+      // 传了显式 fromIndex（迁移：从 0 全量搬）就用它；
+      // 没传（saveC 场景）用游标 __dbSaved 的最新值——串行后不会拿到旧值，也就不会重复。
+      var start = (typeof fromIndex === 'number') ? fromIndex : (c.__dbSaved == null ? 0 : c.__dbSaved);
+      if(start > msgs.length) start = 0;
+      if(start < 0) start = 0;
+      // 末尾"还没写内容的 AI 占位"（正在生成中）先不存：等写完下一轮再追加，避免存成空 AI
+      var end = msgs.length;
+      while(end > start){
+        var _lm = msgs[end - 1];
+        var _emptyAi = _lm && _lm.role !== 'user' &&
+          !String(_lm.content || '').length &&
+          !(_lm.reasoning) &&
+          !(_lm.images && _lm.images.length) &&
+          !(_lm.files && _lm.files.length);
+        if(_emptyAi){ end--; } else { break; }
+      }
+      if(end <= start) return true;
+      var part = msgs.slice(start, end).map(msgToRow);
+      var r = await DBAPI.appendMsgs({ convId:String(c.id), msgsJson:JSON.stringify(part) });
+      if(r && r.ok){
+        c.__dbSaved = end;
+        return true;
+      }
+      return false;
+    }catch(e){ return false; }
+  })();
 }
 
 // 读：分页取消息
@@ -2314,11 +2332,8 @@ function saveC(conv){
     if(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1')){
       // 保留一份 JSON 镜像兜底：数据库万一写失败/出现竞态，退出后还能从文件恢复
       try{ scheduleMirrorToJson(c); }catch(e){}
-      var prev = (c.__dbSaved == null) ? (c.msgs ? c.msgs.length : 0) : c.__dbSaved;
-      dbAppendMsgs(c, prev).then(function(ok){
-        if(ok){
-          c.__dbSaved = c.msgs.length;
-        }else{
+      dbAppendMsgs(c).then(function(ok){
+        if(!ok){
           // 数据库写失败 → 立刻用 JSON 兜底，绝不能让这条只留在内存里
           try{ saveConvRecord(c).catch(function(){}); }catch(e){}
         }
@@ -10222,11 +10237,11 @@ function subData(){
     var left = (convs || []).filter(function(c){ return c && c.id && migrated.indexOf(String(c.id)) < 0; }).length;
     var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
     if(done){
-      return '<button class="btn" id="mDbMigrate">检查并修复存储'+
+      return '<button class="btn" id="mDbRepair">存储检查与修复'+
         ((left || emptyDb) ? ('（待处理 ' + (left + emptyDb) + ' 条）') : '')+'</button>'+
         '<div class="hint" style="margin:6px 2px 0">已启用新存储。点一下会检查有没有对话没搬全，缺的会补回来。旧数据不会被删。</div>';
     }
-    return '<button class="btn" id="mDbMigrate">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
+    return '<button class="btn" id="mDbRepair">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
       '<div class="hint" style="margin:6px 2px 0">点一下会把现有对话搬到新存储（一条消息存一行），搬的过程中有进度条。'+
       '旧数据不会被删，不点也能正常用。</div>';
   })()+
@@ -10237,16 +10252,10 @@ function subData(){
   '<button class="btn" id="mStorageInfo">存储使用情况</button>'+
   '<div class="hint" style="margin:6px 2px 0">看看 App 分到多少空间、用掉多少、还能不能用。</div>'+
   '<div style="height:8px"></div>'+
-  '<button class="btn" id="mDiag">存储诊断（找回丢失的对话）</button>'+
-  '<div class="hint" style="margin:6px 2px 0">对话莫名消失、或列表空了但记得存过，点这里扫描本地残留数据。</div>'+
-  '<div style="height:8px"></div>'+
   (function(){
     if(!DB_ON) return '';
-    return '<button class="btn" id="mDbBackup">马上备份数据库（安卓）</button>'+
-      '<div class="hint" style="margin:6px 2px 0">把全部对话打成一份快照存到手机私有目录，防丢失。</div>'+
-      '<div style="height:8px"></div>'+
-      '<button class="btn" id="mDbCheck">校验数据库完整性</button>'+
-      '<div class="hint" style="margin:6px 2px 0">检查本地数据库有没有损坏。</div>'+
+    return '<button class="btn" id="mDbBackup">备份数据库（安卓）</button>'+
+      '<div class="hint" style="margin:6px 2px 0">先自检再快照，把全部对话打成一份快照保存以防丢失。</div>'+
       '<div style="height:8px"></div>';
   })()+
 
@@ -10359,26 +10368,17 @@ document.addEventListener('click',async function(e){
     return;
   }
   if(e.target.id==='mShrinkImgs'){ shrinkAllImages(); return; }
-  if(e.target.id==='mDiag'){ runStorageDiag(); return; }
   if(e.target.id==='mDbBackup'){
     if(!DB_ON){ toast('仅安卓 App 可用'); return; }
     if(!DBAPI || typeof DBAPI.backup !== 'function'){ toast('原生备份需要先更新 App 安装包'); return; }
-    toast('正在备份…');
-    dbBackup().then(function(r){
-      if(r && r.dest){ toast('备份完成 ✓'); markBackupDone(); }
-      else{ toast('备份失败，请稍后再试'); }
+    toast('正在检查并备份…');
+    dbIntegrityCheck().then(function(chk){
+      if(chk && chk.pass === false){ toast('数据库校验未通过，请先到「存储检查与修复」处理'); return; }
+      return dbBackup().then(function(r){
+        if(r && r.dest){ toast('备份完成 ✓ 数据库完整'); markBackupDone(); }
+        else{ toast('备份失败，请稍后再试'); }
+      });
     }).catch(function(){ toast('备份失败'); });
-    return;
-  }
-  if(e.target.id==='mDbCheck'){
-    if(!DB_ON){ toast('仅安卓 App 可用'); return; }
-    if(!DBAPI || typeof DBAPI.integrityCheck !== 'function'){ toast('数据库校验需要先更新 App 安装包'); return; }
-    toast('正在校验…');
-    dbIntegrityCheck().then(function(r){
-      if(r && r.pass === true){ toast('数据库完整，无异常 ✓'); }
-      else if(r && r.pass === false){ toast('校验未通过，请立刻备份！'); }
-      else{ toast('校验执行失败'); }
-    }).catch(function(){ toast('校验执行失败'); });
     return;
   }
   if(e.target.id==='mClear'){
@@ -10443,7 +10443,7 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='sbSync'){ toast('同步中…'); if(await sbSync()) toast('同步完成'); return; }
   if(e.target.id==='mCompactNow'){ closeDrawer(); manualCompact(); return; }
   if(e.target.id==='mStorageInfo'){ closeDrawer(); showStorageInfo(); return; }
-  if(e.target.id==='mDbMigrate'){ closeDrawer(); setTimeout(function(){ migrateToDb(); }, 200); return; }
+  if(e.target.id==='mDbRepair'){ closeDrawer(); setTimeout(async function(){ try{ await migrateToDb(); }catch(e){} setTimeout(function(){ try{ runStorageDiag(); }catch(e){} }, 350); }, 200); return; }
   if(e.target.id==='mConvInfo'){ closeDrawer(); showConvInfo(); return; }
   if(e.target.id==='bgPick'){ $('#bgImage').click(); }
   if(e.target.id==='bgReset'){ S.bgImage=''; S.chatBg=''; saveS(); applyTheme(); renderSubTheme(); }
