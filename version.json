@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-09 19:23",
+  "ver": "2026-12-09 20:10",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-09 20:10",
+      "notes": [
+        "修复近期对话偶发重复或回复未显示的存储问题，保存更稳定"
+      ]
+    },
     {
       "ver": "2026-12-09 19:23",
       "notes": [

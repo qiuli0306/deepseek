@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 19:23';
+var APP_VERSION='2026-12-09 20:10';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2312,8 +2312,8 @@ function saveC(conv){
     // 新存储：只把新增的消息追加进数据库（不重写历史），元数据单独更新
     // 同时保留一份 JSON 副本：数据库万一写失败，退出后还能从文件恢复
     if(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1')){
-      // 单写收敛：DB 模式下不再每存一次就整篇镜像一份 JSON（这正是丢尾/重复的根源之一），
-      // 只在下方 dbAppendMsgs 失败时才回落到 JSON 兜底。
+      // 保留一份 JSON 镜像兜底：数据库万一写失败/出现竞态，退出后还能从文件恢复
+      try{ scheduleMirrorToJson(c); }catch(e){}
       var prev = (c.__dbSaved == null) ? (c.msgs ? c.msgs.length : 0) : c.__dbSaved;
       dbAppendMsgs(c, prev).then(function(ok){
         if(ok){
@@ -2397,7 +2397,7 @@ function flushAllSaves(){
       if(_saveQueue[k]){ clearTimeout(_saveQueue[k]); _saveQueue[k] = null; }
     }
     var c = cur();
-    if(c && c.msgs && c.msgs.length && !(DB_ON && (c._fromDb || localStorage.getItem('ds_db_mode') === '1'))){
+    if(c && c.msgs && c.msgs.length){
       try{ saveConvRecord(c).catch(function(){}); }catch(e){}
     }
     // 2) 列表立刻写
