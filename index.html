@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 13:52';
+var APP_VERSION='2026-12-09 14:03';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -10356,6 +10356,7 @@ document.addEventListener('click',async function(e){
   if(e.target.id==='mDiag'){ runStorageDiag(); return; }
   if(e.target.id==='mDbBackup'){
     if(!DB_ON){ toast('仅安卓 App 可用'); return; }
+    if(!DBAPI || typeof DBAPI.backup !== 'function'){ toast('原生备份需要先更新 App 安装包'); return; }
     toast('正在备份…');
     dbBackup().then(function(r){
       if(r && r.dest){ toast('备份完成 ✓'); markBackupDone(); }
@@ -10365,6 +10366,7 @@ document.addEventListener('click',async function(e){
   }
   if(e.target.id==='mDbCheck'){
     if(!DB_ON){ toast('仅安卓 App 可用'); return; }
+    if(!DBAPI || typeof DBAPI.integrityCheck !== 'function'){ toast('数据库校验需要先更新 App 安装包'); return; }
     toast('正在校验…');
     dbIntegrityCheck().then(function(r){
       if(r && r.pass === true){ toast('数据库完整，无异常 ✓'); }
