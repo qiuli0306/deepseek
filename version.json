@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-09 15:27",
+  "ver": "2026-12-09 15:43",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-09 15:43",
+      "notes": [
+        "优化长对话压缩的上下文估算：含图片的对话压缩后锚点更稳定，缓存命中更稳、费用更省"
+      ]
+    },
     {
       "ver": "2026-12-09 15:27",
       "notes": [

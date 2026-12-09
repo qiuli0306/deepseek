@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 15:27';
+var APP_VERSION='2026-12-09 15:43';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -7109,6 +7109,10 @@ function estMsgTokens(m){
       else if(part.type === 'image_url') n += 40000;   // 一张图按 4 万 token 估
     });
   }
+  // 图片以 m.images 数组单独存放（base64 / file_id），也必须计入估算。
+  // 之前漏了这块：压缩点(estMsgTokens)和粗截断(直接数 m.images)算出来的结果不一致，
+  // 压缩保留得太多 → 下一轮又触发粗截断 → 两套锚点来回漂移 → 缓存每轮都废。
+  if(m.images && m.images.length) n += m.images.length * 40000;
   return n;
 }
 
