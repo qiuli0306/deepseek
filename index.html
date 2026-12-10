@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-10 14:26';
+var APP_VERSION='2026-12-10 15:28';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -9124,7 +9124,7 @@ document.addEventListener('click',async function(e){
       if(_wantOn){
         var _doOn = function(){
           S.unlockOn = true; S.sysPrompt='';
-          saveS(); try{ renderSettings(); }catch(e){}
+          saveS(); try{ refreshSub(); }catch(e){}
           toast('沉浸模式已开启');
         };
         // 首次开启：弹一次「成年 + 条款/风控 + 责任自担」合并确认；之后记住不再弹
@@ -9133,7 +9133,7 @@ document.addEventListener('click',async function(e){
         } else {
           showUnlockConfirm(_doOn, function(){
             S.unlockOn = false; S.sysPrompt='';
-            saveS(); try{ renderSettings(); }catch(e){}
+            saveS(); try{ refreshSub(); }catch(e){}
           });
         }
         return;

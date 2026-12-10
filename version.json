@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-10 14:26",
+  "ver": "2026-12-10 15:28",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-10 15:28",
+      "notes": [
+        "修复首次开启沉浸模式后，开关样式未即时变蓝的问题"
+      ]
+    },
     {
       "ver": "2026-12-10 14:26",
       "notes": [
