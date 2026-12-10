@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-09 20:44';
+var APP_VERSION='2026-12-10 13:45';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -10238,8 +10238,8 @@ function subData(){
     var emptyDb = (convs || []).filter(function(c){ return c && c._fromDb && !c._dbn; }).length;
     if(done){
       return '<button class="btn" id="mDbRepair">存储检查与修复'+
-        ((left || emptyDb) ? ('（待处理 ' + (left + emptyDb) + ' 条）') : '')+'</button>'+
-        '<div class="hint" style="margin:6px 2px 0">已启用新存储。点一下会检查有没有对话没搬全，缺的会补回来。旧数据不会被删。</div>';
+        (emptyDb ? ('（需修复 ' + emptyDb + ' 条）') : '')+'</button>'+
+        '<div class="hint" style="margin:6px 2px 0">已启用新存储。点一下会扫描并补全空壳/丢失的对话；旧数据不会被删。</div>';
     }
     return '<button class="btn" id="mDbRepair">启用新存储（更稳，推荐）'+(left?('　剩 '+left+' 条'):'')+'</button>'+
       '<div class="hint" style="margin:6px 2px 0">点一下会把现有对话搬到新存储（一条消息存一行），搬的过程中有进度条。'+
