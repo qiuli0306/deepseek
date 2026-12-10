@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-10 19:03",
+  "ver": "2026-12-10 19:20",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-10 19:20",
+      "notes": [
+        "内测提醒弹窗：倒计时期间按钮改为灰色，倒计时结束变蓝可点"
+      ]
+    },
     {
       "ver": "2026-12-10 19:03",
       "notes": [

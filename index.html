@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-10 19:03';
+var APP_VERSION='2026-12-10 19:20';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -12233,7 +12233,7 @@ function showBetaNotice(){
           '· <b>急用</b>：加 QQ 群 <b>1131527324</b>，下载新安装包，覆盖安装即可。<br>'+
           '· <b>不急</b>：等内测结束，正式新版会上线。<br><br>'+
           '旧版本与新版存储路径不同，旧版聊天记录在新版里不一定能完整显示。</div>'+
-        '<button id="betaOk" disabled style="width:100%;padding:12px;border:0;border-radius:13px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:700;margin-top:18px">知道了（10）</button>'+
+        '<button id="betaOk" disabled style="width:100%;padding:12px;border:0;border-radius:13px;background:#e4e7ec;color:#9aa0aa;font-size:15px;font-weight:700;margin-top:18px">知道了（10）</button>'+
       '</div>';
     document.body.appendChild(mask);
 
@@ -12244,6 +12244,8 @@ function showBetaNotice(){
       if(left <= 0){
         clearInterval(timer);
         btn.disabled = false;
+        btn.style.background = '#4d6bfe';
+        btn.style.color = '#fff';
         btn.textContent = '知道了';
         return;
       }
