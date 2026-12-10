@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-10 14:16';
+var APP_VERSION='2026-12-10 14:26';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1647,6 +1647,19 @@ function clearEmergencyFor(id){
       localStorage.removeItem(EM_KEY);
       localStorage.removeItem(EM_KEY + '_at');
     }
+  }catch(e){}
+}
+
+// 删对话时，同步把旧的浏览器 IndexedDB「convs」列表里的这条也去掉。
+// 之前只清了主列表 + 单条记录，旧库这份列表没动，bootStorage 合并时又把它捞回来，
+// 表现为「删掉的对话退出再进又出现（标题在、正文空）」。
+function dropFromLegacyList(id){
+  try{
+    rawGet('convs').then(function(list){
+      if(!Array.isArray(list)) return;
+      var f = list.filter(function(x){ return x && x.id !== id; });
+      if(f.length !== list.length){ rawSet('convs', f).catch(function(){}); }
+    }).catch(function(){});
   }catch(e){}
 }
 
@@ -3353,6 +3366,7 @@ document.addEventListener('click',function(e){
       try{ if(DB_ON && DBAPI) DBAPI.delConv({ id:String(did) }).catch(function(){}); }catch(e){}
       clearEmergencyFor(did);
       clearStreamCheckpoint(did);
+      dropFromLegacyList(did);
     });
     saveC(); saveListNow(); renderConvs(); renderChat(); updateHeadTitle();
   }
@@ -9683,6 +9697,7 @@ $('#convMenu').addEventListener('click',function(e){
     try{ if(DB_ON && DBAPI) DBAPI.delConv({ id:String(id) }).catch(function(){}); }catch(e){}
     clearEmergencyFor(id);
     clearStreamCheckpoint(id);
+    dropFromLegacyList(id);
     saveC(); saveListNow(); renderConvs();
   }
 });
