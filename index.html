@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-10 13:45';
+var APP_VERSION='2026-12-10 14:16';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -1737,6 +1737,10 @@ function msgToRow(m){
   if(m.thinkSec) extra.thinkSec = m.thinkSec;
   if(m.shown != null) extra.shown = m.shown;
   if(m.model) extra.model = m.model;
+  if(m.usage) extra.usage = m.usage;
+  if(m.vIdx != null) extra.vIdx = m.vIdx;
+  if(Array.isArray(m.versions) && m.versions.length) extra.versions = m.versions;
+  if(Array.isArray(m.usages) && m.usages.length) extra.usages = m.usages;
   if(Object.keys(extra).length) o.extra = JSON.stringify(extra);
   return o;
 }
@@ -1753,6 +1757,10 @@ function rowToMsg(r){
       if(ex.thinkSec) m.thinkSec = ex.thinkSec;
       if(ex.shown != null) m.shown = ex.shown;
       if(ex.model) m.model = ex.model;
+      if(ex.usage) m.usage = ex.usage;
+      if(ex.vIdx != null) m.vIdx = ex.vIdx;
+      if(Array.isArray(ex.versions)) m.versions = ex.versions;
+      if(Array.isArray(ex.usages)) m.usages = ex.usages;
     }catch(e){}
   }
   if(r.ts) m.ts = r.ts;
@@ -7169,6 +7177,10 @@ function syncMsgContent(m){
   if(!m || m.role !== 'assistant') return;
   if(Array.isArray(m.versions) && m.versions.length){
     m.content = msgCurContent(m);
+    if(Array.isArray(m.usages) && m.usages.length){
+      var _vi = msgVerIdx(m);
+      if(_vi < m.usages.length) m.usage = m.usages[_vi] || null;
+    }
   }
 }
 
@@ -7956,7 +7968,11 @@ async function send(text, retryIndex, skipPush){
       var _vers = (Array.isArray(_old.versions) && _old.versions.length)
         ? _old.versions.slice()
         : [ _old.content || '' ];
+      var _usages = (Array.isArray(_old.usages) && _old.usages.length)
+        ? _old.usages.slice()
+        : [ _old.usage || null ];
       _old.versions = _vers;
+      _old.usages = _usages;
       _old.vIdx = _vers.length - 1;
       // 保留到这条为止，后面的都删掉（本来就要重新生成）
       c.msgs = c.msgs.slice(0, retryIndex + 1);
@@ -8279,8 +8295,14 @@ async function send(text, retryIndex, skipPush){
     // 多版本收尾：把这次生成的内容存进 versions，并指向它
     if(_regenTarget && ai.content && ai.content !== t('stop')){
       if(!Array.isArray(ai.versions)) ai.versions = [];
+      if(!Array.isArray(ai.usages)) ai.usages = [];
       var _last = ai.versions[ai.versions.length-1];
-      if(ai.content !== _last) ai.versions.push(ai.content);
+      if(ai.content !== _last){
+        ai.versions.push(ai.content);
+        ai.usages.push(ai.usage || null);
+      } else {
+        ai.usages[ai.usages.length-1] = ai.usage || null;
+      }
       ai.vIdx = ai.versions.length - 1;
     }
     var doWaifu = S.waifu && S.chatStyle==='bubble' && ai.content && ai.content.indexOf('```')<0;
