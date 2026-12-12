@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-12 17:36';
+var APP_VERSION='2026-12-13 03:06';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -11971,8 +11971,7 @@ setTimeout(function(){
     if(cnt % 5 === 0){ openNotice(false); }
   }
 
-  // 欢迎弹窗在 400ms；这里稍晚一点，若欢迎没弹就直接出说明
-  setTimeout(function(){ try{ tick(0); }catch(e){} }, 900);
+  // 情况说明弹窗已下线（新版已修复数据问题，不再需要致歉说明）
 })();
 
 /* 启动时检查存储空间，太满就提醒（防止数据丢失） */
@@ -12201,7 +12200,7 @@ function showV3Notice(){
   };
 }
 
-/* ---------- 内测修复版提醒：仅旧安装包（< 3.1.13）弹一次，10 秒后能关 ---------- */
+/* ---------- 旧版升级提醒：仅安装包 < 3.1.13 弹，每次开屏都弹，5 秒后可关 ---------- */
 function apkVerLessThan(a, b){
   var pa = String(a || '').split('.');
   var pb = String(b || '').split('.');
@@ -12214,31 +12213,41 @@ function apkVerLessThan(a, b){
 }
 
 function showBetaNotice(){
-  var KEY = 'ds_beta_v313';
-  try{ if(localStorage.getItem(KEY)) return; }catch(e){}
   if(!window.Capacitor) return;   // 只安卓 App 弹，网页 / iPhone 不弹
+
+  var LINK = 'https://wwbbm.lanzouv.com/iK6UK4jib3fg';
 
   var _fire = function(ver){
     ver = String(ver || '');
     if(!ver || !apkVerLessThan(ver, '3.1.13')) return;   // 3.1.13 及以后不弹
-    try{ if(localStorage.getItem(KEY)) return; localStorage.setItem(KEY, '1'); }catch(e){}
 
     var mask = document.createElement('div');
     mask.id = 'betaNotice';
     mask.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(12,14,20,.72);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:20px';
     mask.innerHTML =
-      '<div style="background:#fff;border-radius:20px;padding:24px 20px 18px;max-width:344px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.4)">'+
-        '<div style="font-size:17px;font-weight:800;color:#111">提示</div>'+
-        '<div style="text-align:left;margin-top:14px;font-size:13.5px;line-height:1.95;color:#333">当前版本的聊天数据有已知问题（可能丢消息或对不上），修复版正在内测。<br><br>'+
-          '· <b>急用</b>：加 QQ 群 <b>1131527324</b>，下载新安装包，覆盖安装即可。<br>'+
-          '· <b>不急</b>：等内测结束，正式新版会上线。<br><br>'+
-          '旧版本与新版存储路径不同，旧版聊天记录在新版里不一定能完整显示。</div>'+
-        '<button id="betaOk" disabled style="width:100%;padding:12px;border:0;border-radius:13px;background:#e4e7ec;color:#9aa0aa;font-size:15px;font-weight:700;margin-top:18px">知道了（10）</button>'+
+      '<div style="background:#fff;border-radius:20px;padding:24px 20px 18px;max-width:356px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.4);max-height:88vh;overflow-y:auto">'+
+        '<div style="font-size:30px;margin-bottom:4px">🛡️</div>'+
+        '<div style="font-size:18px;font-weight:800;color:#111">建议更新新版本</div>'+
+        '<div style="text-align:left;margin-top:16px;font-size:13.5px;line-height:1.9;color:#333">'+
+          '你当前用的是<b>旧版安装包</b>，聊天记录存在丢失 / 显示异常的问题，新版已重做存储，能有效缓解数据丢失。<br><br>'+
+          '·「检查更新」只能更新网页内容，<b>修不到旧安装包的数据问题</b>——旧版继续用，仍可能再遇到记录丢失。<br>'+
+          '·⚠️ 旧版与新版存储路径不同：升级后，旧版记录<b>不一定能完整显示</b>。建议先到<b>「设置 → 数据管理」</b>把记录导出 / 备份，再升级。<br>'+
+          '· 下载新安装包：复制下面链接到浏览器打开，下载后<b>覆盖安装</b>即可。</div>'+
+        '<div style="text-align:left;margin-top:14px;background:#f5f7fb;border:1px solid #e4e8f0;border-radius:12px;padding:11px 12px">'+
+          '<div style="font-size:11.5px;color:#8b8f98;margin-bottom:5px">新安装包下载链接（复制到浏览器打开）</div>'+
+          '<div style="font-size:12.5px;color:#4d6bfe;word-break:break-all;line-height:1.6">'+LINK+'</div>'+
+        '</div>'+
+        '<button id="betaCopy" style="width:100%;padding:13px;border:0;border-radius:13px;background:#4d6bfe;color:#fff;font-size:15px;font-weight:700;margin-top:16px">一键复制链接</button>'+
+        '<button id="betaOk" disabled style="width:100%;padding:12px;border:0;border-radius:13px;background:#f1f3f6;color:#9aa0aa;font-size:14px;margin-top:9px">知道了（5 秒后可关闭）</button>'+
       '</div>';
     document.body.appendChild(mask);
 
+    document.getElementById('betaCopy').onclick = function(){
+      try{ copyText(LINK); }catch(e){}
+    };
+
     var btn = document.getElementById('betaOk');
-    var left = 10;
+    var left = 5;
     var timer = setInterval(function(){
       left--;
       if(left <= 0){
@@ -12249,7 +12258,7 @@ function showBetaNotice(){
         btn.textContent = '知道了';
         return;
       }
-      btn.textContent = '知道了（' + left + '）';
+      btn.textContent = '知道了（' + left + ' 秒后可关闭）';
     }, 1000);
     btn.onclick = function(){
       try{ document.body.removeChild(mask); }catch(e){}

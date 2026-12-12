@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-12 17:36",
+  "ver": "2026-12-13 03:06",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-13 03:06",
+      "notes": [
+        "旧版用户每次开屏强制 5 秒更新提醒（含下载链接一键复制）",
+        "下线旧的数据错乱情况说明弹窗"
+      ]
+    },
     {
       "ver": "2026-12-12 17:36",
       "notes": [
