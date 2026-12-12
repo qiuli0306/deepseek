@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-13 03:06",
+  "ver": "2026-12-13 03:49",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-13 03:49",
+      "notes": [
+        "更新提醒弹窗补充蓝奏云下载密码 8888"
+      ]
+    },
     {
       "ver": "2026-12-13 03:06",
       "notes": [
