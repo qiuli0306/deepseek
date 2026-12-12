@@ -1103,7 +1103,7 @@ var LANG_MAP={};
 LANGS.forEach(function(x){ LANG_MAP[x[0]]={native:x[1],en:x[2]}; });
 
 /* ================= 配置 ================= */
-var APP_VERSION='2026-12-10 19:20';
+var APP_VERSION='2026-12-12 17:36';
 var SK='dsclone_settings_v4', CK='dsclone_convs_v4';
 var DEF={
   apiKey:'', baseUrl:'https://api.deepseek.com',
@@ -2477,7 +2477,7 @@ function syncFlush(reason){
         msgs: all,
         _compact: c._compact || null,
         _trimDropped: c._trimDropped || 0,
-        __partial: partial
+        __tailOnly: !!partial
       };
       var json = JSON.stringify(slim);
       if(json.length < 3 * 1024 * 1024){
@@ -2629,7 +2629,7 @@ function applyStreamRecover(meta, convId){
 }
 
 // 切后台/关闭前：异步写 IndexedDB + 同步写 localStorage 快照，双保险
-document.addEventListener('visibilitychange', function(){ if(document.hidden){ saveC(); emergencySnapshot(); } });
+document.addEventListener('visibilitychange', function(){ if(document.hidden){ saveC(); emergencySnapshot(); syncFlush('bg-hide'); } });
 window.addEventListener('pagehide', function(){ saveC(); emergencySnapshot(); });
 function toast(m){
   // 防止把对象直接弹出来变成 [object Object]

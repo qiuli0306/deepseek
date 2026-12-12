@@ -1,8 +1,14 @@
 {
-  "ver": "2026-12-10 19:20",
+  "ver": "2026-12-12 17:36",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.0.97",
   "log": [
+    {
+      "ver": "2026-12-12 17:36",
+      "notes": [
+        "切后台时同步刷新紧急快照，并修复长对话尾部快照可能覆盖全文的问题"
+      ]
+    },
     {
       "ver": "2026-12-10 19:20",
       "notes": [
