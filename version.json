@@ -1,8 +1,15 @@
 {
-  "ver": "2026-12-13 03:49",
+  "ver": "2026-12-26 21:35",
   "apk": "https://github.com/qiuli0306/deepseek/releases/latest/download/deepseek.apk",
   "apkVer": "3.1.13",
   "log": [
+    {
+      "ver": "2026-12-26 21:35",
+      "notes": [
+        "优化长对话的存储写入，历史内容保存更完整",
+        "新增数据抢救功能，历史内容随时可找回"
+      ]
+    },
     {
       "ver": "2026-12-13 03:49",
       "notes": [
